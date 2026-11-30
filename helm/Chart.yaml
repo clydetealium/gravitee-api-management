@@ -30,5 +30,10 @@ annotations:
   # "changes" must be the last section in this file, because a CI job clean it after each release
   ###########
   artifacthub.io/changes: |
+    - kind: added
+      description: "Add `gateway.kafka.credentialRevalidationInterval` and `gateway.kafka.oauthbearer.maxTokenLifetime` to the gateway Kafka configuration; not rendered unless set"
+      links:
+        - name: Github PR
+          url: https://github.com/gravitee-io/gravitee-api-management/pull/23428
     - kind: fixed
       description: "Add `api.image.tagSuffix` and `gateway.image.tagSuffix`, appended to `appVersion` when `image.tag` is unset; unset, the suffix stays `-debian`"
