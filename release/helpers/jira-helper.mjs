@@ -61,7 +61,8 @@ export async function getJiraVersions(versionName, projectKeys = jiraProjects())
 }
 
 /**
- * Every public ticket fixed in the given version, across the given projects.
+ * Every public ticket fixed in the given version, across the given projects, plus the private security
+ * ones: those are only counted to announce that the release carries security fixes, never listed.
  *
  * <p>Matched on the version name rather than a per-board version id: an issue can only ever carry its own
  * project's version, so the project clause already stops one board's version matching another's of the
@@ -107,6 +108,7 @@ export async function getJiraIssuesOfVersions(projectKeys, versionName) {
       (issue) =>
         issue.fields.issuetype.name === 'Public Bug' ||
         issue.fields.issuetype.name === 'Public Security' ||
+        issue.fields.issuetype.name === 'Private Security' ||
         issue.fields.issuetype.name === 'Public Improvement',
     )
     .map((issue) => ({
