@@ -24,6 +24,7 @@ import io.gravitee.apim.core.api.domain_service.ApiMetadataDomainService;
 import io.gravitee.apim.core.api.domain_service.CategoryDomainService;
 import io.gravitee.apim.core.api.domain_service.CreateApiDomainService;
 import io.gravitee.apim.core.api.domain_service.ValidateApiDomainService;
+import io.gravitee.apim.core.api.domain_service.property.PropertyDomainService;
 import io.gravitee.apim.core.api.model.Api;
 import io.gravitee.apim.core.api.model.ApiWithFlows;
 import io.gravitee.apim.core.api.model.NewApiMetadata;
@@ -32,6 +33,7 @@ import io.gravitee.apim.core.api.model.import_definition.ApiExport;
 import io.gravitee.apim.core.api.model.import_definition.ApiMember;
 import io.gravitee.apim.core.api.model.import_definition.ImportDefinition;
 import io.gravitee.apim.core.api.model.import_definition.ImportDefinitionSubEntityProcessor;
+import io.gravitee.apim.core.api.model.property.EncryptableProperty;
 import io.gravitee.apim.core.audit.model.AuditInfo;
 import io.gravitee.apim.core.documentation.domain_service.CreateApiDocumentationDomainService;
 import io.gravitee.apim.core.documentation.domain_service.DocumentationValidationDomainService;
@@ -47,12 +49,14 @@ import io.gravitee.apim.core.metadata.model.MetadataId;
 import io.gravitee.apim.core.plan.domain_service.CreatePlanDomainService;
 import io.gravitee.apim.core.plan.model.PlanWithFlows;
 import io.gravitee.common.utils.TimeProvider;
+import io.gravitee.definition.model.v4.property.Property;
 import io.gravitee.rest.api.service.common.ExecutionContext;
 import io.gravitee.rest.api.service.common.UuidString;
 import io.gravitee.rest.api.service.exceptions.UserNotFoundException;
 import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import lombok.CustomLog;
@@ -78,6 +82,7 @@ public class ImportDefinitionCreateDomainService {
     private final CategoryDomainService categoryDomainService;
     private final ImportApiGroupsDomainService importApiGroupsDomainService;
     private final ImportDefinitionPageParentValidationDomainService pageParentValidationDomainService;
+    private final PropertyDomainService propertyDomainService;
 
     public ImportDefinitionCreateDomainService(
         ApiImportDomainService apiImportDomainService,
@@ -92,7 +97,8 @@ public class ImportDefinitionCreateDomainService {
         DocumentationValidationDomainService documentationValidationDomainService,
         CategoryDomainService categoryDomainService,
         ImportApiGroupsDomainService importApiGroupsDomainService,
-        ImportDefinitionPageParentValidationDomainService pageParentValidationDomainService
+        ImportDefinitionPageParentValidationDomainService pageParentValidationDomainService,
+        PropertyDomainService propertyDomainService
     ) {
         this.apiImportDomainService = apiImportDomainService;
         this.apiPrimaryOwnerFactory = apiPrimaryOwnerFactory;
@@ -107,6 +113,7 @@ public class ImportDefinitionCreateDomainService {
         this.categoryDomainService = categoryDomainService;
         this.importApiGroupsDomainService = importApiGroupsDomainService;
         this.pageParentValidationDomainService = pageParentValidationDomainService;
+        this.propertyDomainService = propertyDomainService;
     }
 
     public ApiWithFlows create(AuditInfo auditInfo, ImportDefinition importDefinition) {
@@ -120,6 +127,7 @@ public class ImportDefinitionCreateDomainService {
         PrimaryOwnerEntity primaryOwner = resolvePrimaryOwner(organizationId, environmentId, primaryOwnerId, auditInfo);
         var apiWithIds = apiIdsCalculatorDomainService.recalculateApiDefinitionIds(environmentId, importDefinition);
         var apiExport = apiWithIds.getApiExport();
+        propertyDomainService.validateClassification(List.of(), encryptableProperties(apiExport.getProperties()));
         // Groups are resolved/created only after API validation passes to avoid orphaned groups on failure.
         var groupNames = apiExport.getGroups();
         apiExport.setGroups(null);
@@ -280,5 +288,11 @@ public class ImportDefinitionCreateDomainService {
         if (members != null) {
             apiImportDomainService.createMembers(members, apiId);
         }
+    }
+
+    private static List<EncryptableProperty> encryptableProperties(List<Property> properties) {
+        return properties == null
+            ? List.of()
+            : properties.stream().filter(Objects::nonNull).map(EncryptableProperty::fromProperty).toList();
     }
 }
