@@ -817,7 +817,8 @@ public class ApiResource extends AbstractResource {
                         .build()
                 )
                 .build(),
-            false
+            false,
+            canUpdateApiDefinition(apiId)
         );
         var output = exportApiCRDUseCase.execute(input);
         var spec = ApiCRDMapper.INSTANCE.mapForKubernetes(output.spec());
