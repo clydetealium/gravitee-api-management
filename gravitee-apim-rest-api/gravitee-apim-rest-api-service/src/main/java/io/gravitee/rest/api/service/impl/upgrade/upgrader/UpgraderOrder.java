@@ -77,6 +77,8 @@ public class UpgraderOrder {
     public static final int ENVIRONMENTS_DEFAULT_APIS_FOLDER_UPGRADER = 727;
     // After every portal navigation upgrader, so nothing they write is left behind on a stale portal reference.
     public static final int PORTAL_REFERENCES_UPGRADER = 728;
+    // After DEFAULT_PORTAL_UPGRADER, so the default portals it creates are linked too.
+    public static final int PORTAL_ACCESS_POINT_UPGRADER = 729;
     public static final int CLUSTER_ROLES_UPGRADER = 900;
     public static final int CLUSTER_CROSS_ID_UPGRADER = 901;
     public static final int API_ENDPOINT_WEIGHT_UPGRADER = 560;
@@ -96,8 +98,10 @@ public class UpgraderOrder {
     public static final int EDGE_MANAGER_API_CREATE_PERMISSION_UPGRADER = 962;
     public static final int GAMMA_AUTHZ_SCIM_PERMISSIONS_UPGRADER = 963;
     public static final int GAMMA_AUTHZ_PDP_PERMISSION_UPGRADER = 964;
-    public static final int GUARDIAN_ROLES_UPGRADER = 965;
+    public static final int GUARDRAIL_ROLES_UPGRADER = 965;
     public static final int SECRET_PERMISSION_UPGRADER = 966;
     public static final int CREDENTIAL_PERMISSION_UPGRADER = 967;
     public static final int GAMMA_HITL_PERMISSIONS_UPGRADER = 968;
+    public static final int GUARDRAIL_STEPS_UPGRADER = 969;
+    public static final int LIVE_SESSION_PERMISSION_UPGRADER = 970;
 }

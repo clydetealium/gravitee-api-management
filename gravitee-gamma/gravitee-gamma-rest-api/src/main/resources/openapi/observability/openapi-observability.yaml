@@ -68,7 +68,7 @@ tags:
           Filter conditions reference the shared filter catalog narrowed to the `ANALYTICS` signal.
           Rows: the APIs where the caller holds `API_ANALYTICS[READ]`, or every API of the environment
           with `ENVIRONMENT_PLATFORM[READ]`. A query identifying callers — a condition or a facet on
-          `CONSUMER_IP`, `NATIVE_CLIENT_ID` or `AUTHZ_SUBJECT_ID`, or a `RECORD_TYPE` selecting
+          `CONSUMER_IP`, `USER`, `NATIVE_CLIENT_ID` or `AUTHZ_SUBJECT_ID`, or a `RECORD_TYPE` selecting
           `AUTHZ_DECISION` — counts only the APIs where the caller holds `API_LOG[READ]`, which the
           platform permission never widens. A query narrowed to one AI workspace (a single `API_PRODUCT`
           condition, `EQ` that workspace or `IN` it alone) also counts that workspace's calls for a holder of
@@ -117,10 +117,13 @@ tags:
           `ENVIRONMENT_DASHBOARD` permissions, whatever its module.
     - name: Metric definitions
       description: |
-          The additional metrics of an environment: fields a plugin or the gateway attaches to a request
-          (`additional-metrics.<rawKey>`), whether the product reads them under a built-in name, an
+          The additional and custom metrics of an environment: fields a plugin or the gateway attaches to a
+          request (`additional-metrics.<rawKey>`), whether the product reads them under a built-in name, an
           administrator declared them, or they were found in the environment's documents. A record gives
-          a key a label, a description, a unit, and hides it from the pickers when `exposed` is `false`.
+          a key a label, a description, a unit, and keeps it out of the pickers when `exposed` is `false`.
+          The custom metrics the assign-metrics policy writes (`custom.<name>`) are listed when found, as
+          `DISCOVERED` keyword entries of the `custom` namespace, or `DECLARED` once a record describes them.
+          They take a record like an additional metric (label, description and `exposed`) but no unit.
 
           A record is named by its field's wire name, in the `name` query parameter or in the body, never
           in a path segment: keys contain `/`, and an encoded `%2F` is refused by the server.
@@ -133,7 +136,14 @@ tags:
           | Edit a record, or declare a listed key | `PUT /metric-definitions/record?name=` | 200 replaced, 201 created |
           | Delete a record | `DELETE /metric-definitions/record?name=` | 204; 404 when the environment holds none |
 
-          Every write refuses a key a built-in entry reads and the reserved `<type>_custom_<name>` form (400).
+          Every write refuses (400) a key a built-in entry reads, the reserved
+          `additional-metrics.<type>_custom_<name>` form, the `additional-metrics.<type>_custom.<name>` decoy
+          (it reads the additional metrics map, not the policy's `custom.<name>`), a name holding a control
+          character or an unpaired UTF-16 surrogate (`invalid_name`; such a key is still listed, read-only),
+          and a unit on a `custom.<name>` record.
+
+          `exposed: false` only keeps a key out of the pickers: its values are still returned by queries, values
+          listings and logs. It is not a redaction.
 
           Reads need a login only; discovered entries and `lastSeen` are traffic data, served only to a
           caller with `API_ANALYTICS[READ]` or `API_LOG[READ]` on one API of the environment, or
@@ -157,7 +167,11 @@ paths:
                 Returns the filter catalog, optionally narrowed by signal and/or API type. Both axes
                 are optional and multi-valued; omitting an axis means no constraint on it. A filter is
                 included when its declared signals/apiTypes intersect the requested values. A filter
-                with no `apiTypes` applies to every API kind: it is dropped for `AUTHZ_DECISION` alone.
+                with no `apiTypes` applies to every API kind: it is dropped when only decision records
+                (`AUTHZ_DECISION`, `GUARDRAIL_DECISION`) are asked.
+                `USER`, the end user a JWT or OAuth2 plan reports, is listed only while the organization
+                setting `logging.user.displayed` is on. The key `__no_end_user__` stands for the calls
+                without an end user, in its conditions as in the `USER` facet.
 
                 A built-in filter reading an additional metric carries `origin: BUILT_IN`, its `rawKey`
                 and `valueType`. A numeric key a built-in metric reads and no built-in filter reads
@@ -172,14 +186,17 @@ paths:
                 entry carries the `namespace` of its key and the `apiTypes` that namespace ties it to (see
                 `CatalogEntryFlags.namespace`): a narrowing `apiType` keeps it when the request shares one.
                 An entry of no known namespace carries no `apiTypes`: a narrowing `apiType` keeps it for any
-                API kind and drops it for `AUTHZ_DECISION` alone.
+                API kind and drops it when only decision records (`AUTHZ_DECISION`, `GUARDRAIL_DECISION`) are asked.
 
                 For a caller who reads the environment's traffic (`API_ANALYTICS[READ]` or `API_LOG[READ]`
                 on one of its APIs, or `ENVIRONMENT_PLATFORM[READ]`), the additional metric fields found
                 in the environment's requests over the last 30 days follow as `DISCOVERED` entries, labelled
                 from their key, the most recently seen first and 200 at most (`truncated` says when others
                 were left out), and every entry backed by an additional metric carries its `lastSeen`. The
-                discovery pass is reused for a few minutes: a field a newly deployed plugin starts writing
+                custom metrics the assign-metrics policy writes are among them: `custom.<name>` entries of
+                type `KEYWORD`, `namespace: custom`, labelled from their name like an additional key ("Fraud tier"), with no `apiTypes`, sharing
+                the 200 entries with the additional metric fields, and `DECLARED` like one once a record describes them; typed
+                `additional-metrics.<type>_custom_<name>` keys are listed too. The discovery pass is reused for a few minutes: a field a newly deployed plugin starts writing
                 appears after the next refresh. When the pass fails, the catalog is served without them and
                 `truncated` is `true`.
                 Any other caller gets no `DISCOVERED` entry and no `lastSeen`: a login is enough for the rest.
@@ -282,18 +299,22 @@ paths:
             description: |
                 Paginated selectable values for one filter. ENUM filters return their static labelled
                 values (optionally filtered by a case-insensitive substring `query`). KEYWORD filters
-                return the distinct values found in the calls of the APIs whose aggregates the caller
-                reads, or whose logs they read for a field identifying callers (`CONSUMER_IP`,
+                return the distinct values found in the calls (optionally narrowed to the stored values
+                starting with `query`, whatever its case; `API`, `APPLICATION`, `PLAN` and `API_PRODUCT`
+                offer the names containing it instead) of the APIs whose aggregates the caller
+                reads, or whose logs they read for a field identifying callers (`CONSUMER_IP`, `USER`,
                 `NATIVE_CLIENT_ID`, `AUTHZ_SUBJECT_ID`) or one the logs only show; empty when they
                 read none. Searching `API` by name offers the APIs the caller reads. With `apiProduct`, only
                 the calls made through that API product count; a holder of `AI_WORKSPACE_USER[READ]` on that
                 workspace also gets the values of its calls, as the workspace rule of *Analytics* counts them,
-                except for the fields read from the logs. `NATIVE_TOPIC` and
+                except for the fields read from the logs. `MESSAGE_CONNECTOR_TYPE` and `MESSAGE_CONNECTOR_ID` are
+                read from the message documents, which carry no API product: with `apiProduct` they offer no value.
+                `NATIVE_TOPIC` and
                 `NATIVE_OPERATION` are the exception: their values live in a stream the store does not
                 aggregate over, and they return 400.
                 NUMBER and STRING filters have no enumerable values and return 400. `page` is capped at
-                10000; a larger page returns 400. An additional metric field name holding a `/` cannot travel
-                in this path: use `GET /filters/values?name=`.
+                10000; a larger page returns 400. An additional metric or custom field name holding a `/`
+                cannot travel in this path: use `GET /filters/values?name=`.
             operationId: getObservabilityFilterValues
             parameters:
                 - name: filterName
@@ -306,7 +327,12 @@ paths:
                 - name: query
                   in: query
                   required: false
-                  description: Case-insensitive substring filter applied to the value or label.
+                  description: |
+                      Case-insensitive. ENUM and `bool_` fields: values or labels containing it.
+                      `API`/`APPLICATION`/`PLAN`/`API_PRODUCT`: names containing it. Other KEYWORD,
+                      `additional-metrics.keyword_*` and `custom.*`: stored values starting with it. On
+                      `ENTRYPOINT`, `(none)` when the query starts its value or label. `CONSUMER_IP`: a full IP
+                      address only.
                   example: proxy
                   schema:
                       type: string
@@ -418,17 +444,36 @@ paths:
                                             pageCount: 1
                                             pageItemsCount: 3
                 "400":
-                    description: The filter type does not support value listing (NUMBER / STRING).
+                    description: |
+                        The values cannot be listed. Possible causes:
+                        - The filter type does not support value listing (NUMBER / STRING)
+                        - A name under `additional-metrics.` or `custom.` breaks that root's grammar: the message names the rule (`observability.filter.invalid_name`)
+                        - The filter is `USER` while the organization setting `logging.user.displayed` is off (`observability.filter.end_user_not_displayed`)
                     content:
                         application/json:
                             schema:
                                 $ref: "#/components/schemas/Error"
-                            example:
-                                http_status: 400
-                                message: "Filter type NUMBER does not support value listing."
-                                technicalCode: "filter.values.unsupported"
+                            examples:
+                                value-listing-not-supported:
+                                    summary: A number filter
+                                    value:
+                                        http_status: 400
+                                        message: "Filter 'additional-metrics.long_failover_count' of type NUMBER does not support value listing"
+                                        technicalCode: "observability.filter.value_listing_not_supported"
+                                invalid-name:
+                                    summary: A custom metric name breaking the grammar
+                                    value:
+                                        http_status: 400
+                                        message: "Filter 'custom.a..b' is not a valid field name: a custom metric is named custom.<name>, <name> being 1 to 256 characters, not blank, with no leading or trailing dot, no '..', and none of '\"', '\\' and '*'"
+                                        technicalCode: "observability.filter.invalid_name"
+                                end-user-not-displayed:
+                                    summary: The end user while the organization does not display it
+                                    value:
+                                        http_status: 400
+                                        message: "Filter 'USER' needs the organization setting 'logging.user.displayed'"
+                                        technicalCode: "observability.filter.end_user_not_displayed"
                 "404":
-                    description: No filter with the given name exists in the catalog.
+                    description: The name is neither a filter of the catalog nor under `additional-metrics.` or `custom.`.
                     content:
                         application/json:
                             schema:
@@ -453,12 +498,14 @@ paths:
                 distinct values found in the calls of the APIs whose aggregates the caller reads (whose logs
                 they read when the field holds the values of a built-in identifying callers); a `bool_` field
                 returns `true` and `false`; `long_`, `int_`, `double_`, `string_` and `json_` fields return 400.
+                A custom metric `custom.<name>` (a value the assign-metrics policy writes) is a keyword field:
+                its distinct values, read as aggregates; a name no call carries yet returns no value.
             operationId: getObservabilityFilterValuesByName
             parameters:
                 - name: name
                   in: query
                   required: true
-                  description: The filter name, built-in or `additional-metrics.<rawKey>`.
+                  description: The filter name, built-in, `additional-metrics.<rawKey>` or `custom.<name>`.
                   example: additional-metrics.keyword_mcp-proxy_tools/call
                   schema:
                       type: string
@@ -547,8 +594,9 @@ paths:
                                             pageItemsCount: 2
                 "400":
                     description: |
-                        No `name` (`observability.filter.name_required`), or a filter whose type does not support
-                        value listing (`observability.filter.value_listing_not_supported`).
+                        No `name` (`observability.filter.name_required`), a filter whose type does not support
+                        value listing (`observability.filter.value_listing_not_supported`), or `USER` while the
+                        organization setting `logging.user.displayed` is off (`observability.filter.end_user_not_displayed`).
                     content:
                         application/json:
                             schema:
@@ -566,15 +614,27 @@ paths:
                                         http_status: 400
                                         message: "Filter 'additional-metrics.long_failover_count' of type NUMBER does not support value listing"
                                         technicalCode: "observability.filter.value_listing_not_supported"
+                                invalid-name:
+                                    summary: An additional metric name breaking the grammar
+                                    value:
+                                        http_status: 400
+                                        message: "Filter 'additional-metrics.unknown_count' is not a valid field name: an additional metric is named additional-metrics.<type>_<key>, <type> being one of keyword, long, int, double, bool, string and json, <key> segments of letters, digits, '-', '_' and '/' joined by single dots, the whole name 256 characters at most"
+                                        technicalCode: "observability.filter.invalid_name"
+                                end-user-not-displayed:
+                                    summary: The end user while the organization does not display it
+                                    value:
+                                        http_status: 400
+                                        message: "Filter 'USER' needs the organization setting 'logging.user.displayed'"
+                                        technicalCode: "observability.filter.end_user_not_displayed"
                 "404":
-                    description: The name is neither a filter of the catalog nor a well-formed additional metric field.
+                    description: The name is neither a filter of the catalog nor under `additional-metrics.` or `custom.`.
                     content:
                         application/json:
                             schema:
                                 $ref: "#/components/schemas/Error"
                             example:
                                 http_status: 404
-                                message: "Observability filter 'additional-metrics.unknown_count' not found"
+                                message: "Observability filter 'UNKNOWN_FILTER' not found"
 
     /organizations/{orgId}/environments/{envId}/observability/filters/resolve:
         parameters:
@@ -592,7 +652,9 @@ paths:
                 APIs. With `apiProduct`, a holder of `AI_WORKSPACE_USER[READ]` on that workspace also gets
                 the labels of the ids found in the calls made through it: the workspace, its APIs, their
                 applications and plans.
-                Other ids are left out of `labels`. Limits: at most 10 entries, at most 100 ids per entry.
+                Other ids are left out of `labels`. For `USER`, only `__no_end_user__`, the key of the calls
+                without an end user, is labelled ("No end user"): an end user has no other name than the one
+                the plan reported. Limits: at most 10 entries, at most 100 ids per entry.
             operationId: resolveObservabilityFilterLabels
             parameters:
                 - name: apiProduct
@@ -867,7 +929,9 @@ paths:
                                         apiName: "Petstore API"
                                         apiType: "HTTP_PROXY"
                                         transactionId: "txn-xyz-789"
-                                        timestamp: "2026-06-10T14:32:01Z"
+                                        timestampEpochMs: 1781101921000
+                                        additionalMetrics: {}
+                                        customMetrics: { "customer-tier": "gold" }
                                         requestEnded: true
                                         method: "GET"
                                         uri: "/pets/42"
@@ -960,24 +1024,39 @@ paths:
                 **Additional metric fields**: a condition may also name an additional metric field,
                 `additional-metrics.<type>_<key>`, with the operators its type prefix takes: `EQ`/`IN` on
                 `keyword_`, `EQ`/`GTE`/`LTE` on `long_`, `int_` and `double_` (decimals on `double_` only),
-                `EQ` on `bool_`, none on `string_` and `json_`. One `GTE` and one `LTE` on the same field
+                `EQ` on `bool_`, none on `string_` and `json_`. A custom metric `custom.<name>` takes `EQ`/`IN`
+                like a `keyword_` field. One `GTE` and one `LTE` on the same field
                 select the values between them. A row matches only when it carries the field; a
                 well-formed name no row carries answers an empty page, whether or not the field is listed
                 by `GET /observability/filters/definition`. Native connection rows are matched like any
-                request row. Every refusal names the field in `message`: a malformed name is
-                `observability.filter.unknown_name`, an operator its type does not take
+                request row. Every refusal names the field in `message`: a name under `additional-metrics.` or `custom.`
+                that breaks its root's grammar is `observability.filter.invalid_name`, its message naming the rule
+                it breaks, a name under neither root that is not in the catalog `observability.filter.unknown_name`, an operator its type does not take
                 `observability.filter.unsupported_operator`, a value it does not take
                 `observability.filter.invalid_number`, `observability.filter.value_out_of_range` (an `int_`
                 value beyond the integer range, a `double_` one beyond the finite doubles) or `observability.filter.unknown_enum_value`, and any
-                additional metric field alongside `RECORD_TYPE=AUTHZ_DECISION`
+                additional metric field alongside `RECORD_TYPE=AUTHZ_DECISION` or `RECORD_TYPE=GUARDRAIL_DECISION`
                 `observability.filter.not_applicable_to_decisions`.
 
                 **Record kind**: the `RECORD_TYPE` filter selects which document contract the rows
-                are read from — `REQUEST` (the default when the filter is absent) or
-                `AUTHZ_DECISION`. Decisions are read from a different index with a different shape,
-                so the two cannot be mixed: a multi-valued `RECORD_TYPE` is rejected with 400 rather
-                than resolved to one of them. Decision rows carry the `authz` object and omit the
-                request-shaped fields; request rows carry neither.
+                are read from — `REQUEST` (the default when the filter is absent), `AUTHZ_DECISION` or
+                `GUARDRAIL_DECISION`. Decisions are read from a different index with a different shape,
+                and the decisions of an authorization engine and of a Guardrail do not carry the same
+                fields, so the kinds cannot be mixed: a multi-valued `RECORD_TYPE` is rejected with 400
+                rather than resolved to one of them. Authorization decision rows carry the `authz`
+                object and Guardrail decision rows the `guardrail` object; both omit the request-shaped
+                fields, and request rows carry neither object.
+
+                The Guardrail decision search accepts `API`, `API_TYPE`, the time range, `GUARDRAIL` (the
+                id of the Guardrail, `EQ`/`IN`), `GUARDRAIL_OUTCOME` (`ALLOW`, `DENY`, `TRANSFORM`,
+                `INDETERMINATE`, `EQ`/`IN`) and `GUARDRAIL_SEARCH` (`CONTAINS`, one condition of one value),
+                matched in any case against the start of the request id, and as a fragment against the
+                reasons the guardrail policies gave, the names of the rules they found, and the name of the API. Any other condition sent alongside
+                `RECORD_TYPE=GUARDRAIL_DECISION` is rejected with 400, and a Guardrail filter sent without it
+                is rejected with 400 too. A Guardrail decision search serves its first matches up to the configured
+                result window (`analytics.elasticsearch.index.max_result_window`, 10000 by default): past it,
+                `pagination.totalCount` stays at the window and a page reaching further is rejected with 400.
+                Narrow the search to reach older decisions.
 
                 The decision search accepts `API`, `API_TYPE`, the time range, and the decision
                 vocabulary, every entry of which carries the `AUTHZ_` prefix: `AUTHZ_DECISION`,
@@ -1112,7 +1191,9 @@ paths:
                                             - apiId: "67e246cb-ab02-4da4-8f47-f9fa3e061d6b"
                                               apiName: "Petstore API"
                                               apiType: "HTTP_PROXY"
-                                              timestamp: "2026-06-10T14:32:01Z"
+                                              timestampEpochMs: 1781101921000
+                                              additionalMetrics: {}
+                                              customMetrics: { "customer-tier": "gold" }
                                               requestId: "req-abc-123"
                                               transactionId: "txn-xyz-789"
                                               method: "GET"
@@ -1139,7 +1220,9 @@ paths:
                                         data:
                                             - apiId: "67e246cb-ab02-4da4-8f47-f9fa3e061d6b"
                                               apiName: "Petstore API"
-                                              timestamp: "2026-06-10T14:33:00Z"
+                                              timestampEpochMs: 1781101980000
+                                              additionalMetrics: {}
+                                              customMetrics: {}
                                               requestId: "req-def-456"
                                               method: "POST"
                                               uri: "/pets"
@@ -1172,7 +1255,9 @@ paths:
                         - A filter condition breaks a rule of the `FilterCondition` schema (`observability.filter.*`)
                         - Filter is valid for LOGS but not yet supported by log search (`observability.filter.search_translation_not_supported`)
                         - A decision filter (`AUTHZ_*`) sent without `RECORD_TYPE = AUTHZ_DECISION` (`observability.filter.requires_decision_record_type`)
+                        - A Guardrail decision filter (`GUARDRAIL`, `GUARDRAIL_OUTCOME`, `GUARDRAIL_SEARCH`) sent without `RECORD_TYPE = GUARDRAIL_DECISION` (`observability.filter.requires_guardrail_decision_record_type`)
                         - `RECORD_TYPE` with several values, or a filter the decision search cannot apply (`observability.filter.multiple_record_types`, `observability.filter.not_applicable_to_decisions`)
+                        - A `USER` condition while the organization setting `logging.user.displayed` is off (`observability.filter.end_user_not_displayed`)
                         - A time-range bound is missing, or `from` is after `to` (`observability.query.time_range_required`, `observability.query.invalid_time_range`)
                         - An array of the body holds a null entry (`observability.query.null_entry`)
                         - A key the schema does not declare, at any depth: the message names it (no technical code)
@@ -1187,6 +1272,12 @@ paths:
                                         http_status: 400
                                         message: "Filter 'UNKNOWN_FILTER' is not supported by this backend"
                                         technicalCode: "observability.filter.unknown_name"
+                                invalid-name:
+                                    summary: A custom metric name breaking the grammar
+                                    value:
+                                        http_status: 400
+                                        message: "Filter 'custom.a..b' is not a valid field name: a custom metric is named custom.<name>, <name> being 1 to 256 characters, not blank, with no leading or trailing dot, no '..', and none of '\"', '\\' and '*'"
+                                        technicalCode: "observability.filter.invalid_name"
                                 signal-mismatch:
                                     summary: Filter not applicable to LOGS signal
                                     value:
@@ -1223,6 +1314,12 @@ paths:
                                         http_status: 400
                                         message: "Filter 'AUTHZ_DECISION' applies to authorization decision records only: add the condition RECORD_TYPE = AUTHZ_DECISION"
                                         technicalCode: "observability.filter.requires_decision_record_type"
+                                end-user-not-displayed:
+                                    summary: End user condition while the organization does not display it
+                                    value:
+                                        http_status: 400
+                                        message: "Filter 'USER' needs the organization setting 'logging.user.displayed'"
+                                        technicalCode: "observability.filter.end_user_not_displayed"
                                 missing-time-range-bound:
                                     summary: Missing time-range bound
                                     value:
@@ -1268,6 +1365,14 @@ paths:
                 **Empty result**: when the caller can read none of the APIs the conditions select, each
                 metric still answers an entry, its measures at zero. No query runs, so its
                 `ignoredFilters` lists only the conditions Gamma did not apply.
+
+                **Totals of a facets request** (`scopeBy`): measures that total a facets request (a
+                table's Total row, a doughnut's centre) name its `by` in `scopeBy`. The measures then
+                read the APIs that facets request reads: a field identifying callers (`USER`,
+                `CONSUMER_IP`, `NATIVE_CLIENT_ID`, `AUTHZ_SUBJECT_ID`, or a plugin field the catalog marks
+                so) limits them to the APIs whose logs the caller reads, and an AI-workspace condition no
+                longer adds the workspace APIs read no other way. The measures are never grouped by it,
+                and a field identifying no caller changes nothing.
             operationId: computeObservabilityMeasures
             requestBody:
                 required: true
@@ -1335,6 +1440,17 @@ paths:
                                               - name: "HTTP_STATUS_CODE_GROUP"
                                                 operator: "EQ"
                                                 value: "5XX"
+                            total-of-a-breakdown:
+                                summary: The Total row of a table of requests by end user
+                                value:
+                                    timeRange:
+                                        from: "2026-06-10T00:00:00Z"
+                                        to: "2026-06-11T00:00:00Z"
+                                    filters: []
+                                    scopeBy: ["USER"]
+                                    metrics:
+                                        - name: "HTTP_REQUESTS"
+                                          measures: ["COUNT"]
             responses:
                 "200":
                     description: Aggregated metric measures.
@@ -1386,6 +1502,10 @@ paths:
 
                 Use `limit` to cap the number of buckets per facet. Use `ranges` for numeric
                 range bucketing (e.g. status code groups 1xx/2xx/3xx/4xx/5xx).
+
+                **End user** (`USER`): the calls that carry no end user are grouped under the key
+                `__no_end_user__`, named "No end user", so the buckets add up to the total as long as `limit`
+                leaves none out. A `USER` condition on that key matches those calls (and a user literally named so).
 
                 **Metric conditions**: the request runs as one query, so every metric must carry the
                 same `filters` (in any order, `IN` values in any order); they are ANDed with the
@@ -1569,7 +1689,10 @@ paths:
                 whatever the number of kinds it exists for. Families come in a fixed order (`GATEWAY`,
                 `LLM`, `MESSAGE`, `EDGE`, `NATIVE`, `AUTHZ`, then `ADDITIONAL`), metrics in catalog
                 order within their family; a family without metrics is left out. `dimensions` lists
-                each facet of the returned metrics once, in order of first appearance.
+                each facet of the returned metrics once, in order of first appearance. The `USER` facet
+                and filter are offered only while the organization setting `logging.user.displayed` is on;
+                a facet by `USER` groups the calls without an end user under `__no_end_user__` ("No end
+                user"), and a `USER` condition on that key matches those calls.
 
                 The `ADDITIONAL` family, last, holds the environment's additional metric fields that
                 hold a number (`long_`, `int_` and `double_` keys), named `additional-metrics.<rawKey>`
@@ -1589,11 +1712,14 @@ paths:
                 when `DISCOVERED` entries may be missing.
 
                 The environment's `keyword_` and `bool_` keys, exposed records and discovered keys alike,
-                come as facets under the same kind rule: in `dimensions` with their origin, and among the
-                `facets` of every metric served for one of the facet's kinds, `HTTP_REQUESTS` (the built-in
-                every additional metric takes its facets from) and the metrics of the `ADDITIONAL` family
-                alike; a facet of no known namespace goes with every one of them. The analytics endpoints
-                accept them in `by` at any level.
+                and its custom metrics (`custom.<name>`, `namespace: custom`, labelled from their record or else
+                from their name like an additional key; exposed records and discovered keys alike), come as facets under the same kind rule: in `dimensions` with their origin, and
+                among the `facets` of every metric served for one of the facet's kinds, the built-ins read
+                from the request documents (`HTTP_REQUESTS`, `HTTP_ERRORS`, `HTTP_ERROR_RATE`, the gateway and endpoint
+                response times, the gateway latency, the request and response content lengths, and the LLM
+                and Edge metrics of those documents) and the metrics of the `ADDITIONAL` family alike; a
+                facet of no known namespace goes with every one of them. The analytics endpoints accept them
+                in `by` at any level.
 
                 Names of the built-ins are those of the analytics engine catalog, the one the analytics
                 endpoints validate metrics, measures and facets against, and so are the labels but a
@@ -1625,8 +1751,8 @@ paths:
                   required: true
                   description: |
                       API kind(s) to describe, read case-insensitively. Repeat for multiple values. At
-                      least one is required. `AUTHZ_DECISION` is refused: it is a scope of the decisions
-                      screen, not an API kind.
+                      least one is required. `AUTHZ_DECISION` and `GUARDRAIL_DECISION` are refused: each is the
+                      scope of a kind of decision record, not an API kind.
                   example: HTTP_PROXY
                   schema:
                       type: array
@@ -1666,7 +1792,7 @@ paths:
                                             label: "Total token count"
                                             unit: "TOKENS"
                                             apiTypes: ["LLM"]
-                                            measures: ["COUNT", "SUM", "AVG"]
+                                            measures: ["SUM", "COUNT", "AVG"]
                                             facets: ["API", "LLM_PROXY_MODEL"]
                                             filters: ["API", "API_TYPE", "LLM_PROXY_MODEL"]
                                             origin: "BUILT_IN"
@@ -1675,7 +1801,7 @@ paths:
                                             unit: "CURRENCY"
                                             currency: "USD"
                                             apiTypes: ["LLM"]
-                                            measures: ["COUNT", "SUM", "AVG"]
+                                            measures: ["SUM", "COUNT", "AVG"]
                                             facets: ["API", "LLM_PROXY_MODEL"]
                                             filters: ["API", "API_TYPE", "LLM_PROXY_MODEL"]
                                             origin: "BUILT_IN"
@@ -1733,8 +1859,8 @@ paths:
                         environment, same records, same discovery and same right.
                 "400":
                     description: |
-                        No `apiType` (`observability.query.api_types_required`), or an unknown one or
-                        `AUTHZ_DECISION` (`observability.query.not_an_api_kind`).
+                        No `apiType` (`observability.query.api_types_required`), or an unknown one, `AUTHZ_DECISION`
+                        or `GUARDRAIL_DECISION` (`observability.query.not_an_api_kind`).
                     content:
                         application/json:
                             schema:
@@ -2254,16 +2380,17 @@ paths:
         get:
             tags:
                 - Metric definitions
-            summary: List the additional metrics of the environment
+            summary: List the additional and custom metrics of the environment
             description: |
-                Every additional metric of the environment, one entry per key, resolved `BUILT_IN` ›
+                Every additional and custom metric of the environment, one entry per key, resolved `BUILT_IN` ›
                 `DECLARED` › `DISCOVERED`: a key read under a built-in name is listed once under that name, a
                 declared key keeps `DECLARED` whether or not documents carry it, and a key found in the
                 documents with no record is `DISCOVERED`. Entries with `exposed: false` are listed too.
 
                 Labels follow the precedence declared › built-in › derived; the derived label strips
-                `additional-metrics.` and the type prefix, reads each run of `_` / `-` as one space and
-                capitalizes the first character (`long_my-policy_score` → "My policy score"). It also
+                `additional-metrics.` and the type prefix, reads each run of `.` / `_` / `-` as one space and
+                capitalizes the first character (`long_my-policy_score` → "My policy score"). A custom
+                metric's whole name reads the same way (`custom.customer.tier` → "Customer tier"). It also
                 strips a namespace naming the one API kind the key is listed under
                 (`long_llm-proxy_tokens-cached` → "Tokens cached"); a namespace of several kinds stays
                 (`long_failover_count` → "Failover count"), as does an unknown one. Every surface labels a
@@ -2331,7 +2458,7 @@ paths:
         post:
             tags:
                 - Metric definitions
-            summary: Declare an additional metric
+            summary: Declare an additional or custom metric
             description: |
                 Creates the record on a key, whether or not documents carry it yet. Refused when the
                 environment already declares the key: use `PUT /metric-definitions/record` to edit it.
@@ -2446,6 +2573,8 @@ components:
                 The query is refused, whatever APIs the caller can read. Possible causes:
                 - A filter condition breaks a rule of the `FilterCondition` schema (`observability.filter.*`)
                 - A metric carries a `RECORD_TYPE` condition: a metric already fixes the kind of record it counts (`observability.filter.record_type_on_metric`)
+                - A `USER` condition, on the request or a metric, a `USER` facet, or `USER` in `scopeBy` on measures, while the organization setting `logging.user.displayed` is off (`observability.filter.end_user_not_displayed`)
+                - `scopeBy` names more than 3 fields, on measures (`observability.query.too_many_scope_by`)
                 - Some metrics carry an `id` and others do not, or an `id` is used twice, on measures (`observability.query.partial_metric_ids`, `observability.query.duplicate_metric_id`)
                 - The metrics carry more than 10 distinct sets of conditions with ids, on measures (`observability.query.too_many_metric_condition_sets`)
                 - The metrics carry different conditions, on facets and time-series (`observability.query.differing_metric_conditions`)
@@ -2453,8 +2582,9 @@ components:
                 - `metrics` is empty (`observability.query.metrics_required`)
                 - `interval` is missing or not positive, on time-series (`observability.query.invalid_interval`)
                 - `limit` is above 100, on time-series (`observability.query.invalid_limit`)
-                - A metric, measure, facet or sort order the engine does not know (`observability.query.unknown_metric`, `unknown_measure`, `unknown_facet`, `unknown_sort_order`)
-                - A metric naming an additional metric field that holds no number, a `keyword_`, `bool_`, `string_` or `json_` one (`observability.query.not_a_metric`)
+                - A metric, measure, facet (`scopeBy` entries included) or sort order the engine does not know (`observability.query.unknown_metric`, `unknown_measure`, `unknown_facet`, `unknown_sort_order`)
+                - A metric or facet (`scopeBy` entries included) named under `additional-metrics.` or `custom.` that breaks that root's grammar, the message naming the rule (`observability.query.invalid_name`)
+                - A metric naming an additional metric field that holds no number, a `keyword_`, `bool_`, `string_` or `json_` one, or a custom metric `custom.<name>` (`observability.query.not_a_metric`)
                 - An array of the body holds a null entry (`observability.query.null_entry`)
                 - A combination the engine refuses, such as a facet a metric does not support (no technical code)
                 - A key the schema does not declare, at any depth: the message names it (no technical code)
@@ -2487,22 +2617,41 @@ components:
                                 http_status: 400
                                 message: "'additional-metrics.keyword_fraud-check_tier' is not a metric: it holds KEYWORD values, not numbers"
                                 technicalCode: "observability.query.not_a_metric"
+                        invalid-name:
+                            summary: A custom metric name breaking the grammar, used to group
+                            value:
+                                http_status: 400
+                                message: "Facet 'custom.a..b' is not a valid field name: a custom metric is named custom.<name>, <name> being 1 to 256 characters, not blank, with no leading or trailing dot, no '..', and none of '\"', '\\' and '*'"
+                                technicalCode: "observability.query.invalid_name"
+                        end-user-not-displayed:
+                            summary: End user condition or facet while the organization does not display it
+                            value:
+                                http_status: 400
+                                message: "Filter 'USER' needs the organization setting 'logging.user.displayed'"
+                                technicalCode: "observability.filter.end_user_not_displayed"
         MetricDefinitionRefused:
             description: |
                 The name or a field breaks a rule, named by `technicalCode`:
 
-                - `observability.metric_definition.invalid_name`: not `additional-metrics.` followed by a type
+                - `observability.metric_definition.invalid_name`: neither `additional-metrics.` followed by a type
                   prefix and segments of letters, digits, `-`, `_` and `/` joined by single dots, 256 characters
-                  at most (a `"` is refused here);
+                  at most (a `"` is refused here), nor `custom.<name>` with a `<name>` of 1 to 256 characters, not
+                  blank, with no leading or trailing dot, no `..`, and none of `"`, `\` and `*`; on `POST` and
+                  `PUT`, also a name holding a control character (CR, LF, NUL…) or an unpaired UTF-16 surrogate:
+                  such a key is still listed and can be read, never declared. A name echoed in an error message has
+                  those characters written as `\uXXXX` escapes;
                 - `observability.metric_definition.unknown_type_prefix`: the prefix is not `long_`, `int_`,
                   `double_`, `bool_`, `keyword_`, `string_` or `json_`;
-                - `observability.metric_definition.reserved_key`: a `<type>_custom_<name>` key, kept for the
-                  typed custom metrics;
+                - `observability.metric_definition.reserved_key`: an `additional-metrics.<type>_custom_<name>` key, kept for the
+                  typed custom metrics, or an `additional-metrics.<type>_custom.<name>` key, which would read another map than the
+                  custom metric `custom.<name>` the Assign metrics policy writes;
                 - `observability.metric_definition.built_in_key`: a built-in entry reads the key; built-in entries
                   are read-only;
                 - `observability.metric_definition.duplicate`: on `POST`, the environment already declares the key;
                 - `observability.metric_definition.label_too_long` (64), `description_too_long` (512),
                   `invalid_unit` (a named unit, or a suffix of at most 16 printable characters);
+                - `observability.metric_definition.unit_not_allowed`: a unit on a `custom.<name>` record (a custom
+                  metric takes no unit);
                 - `observability.metric_definition.invalid_body`: no body, or a property the schema does not
                   list, named in the message.
             content:
@@ -2582,12 +2731,13 @@ components:
             in: query
             required: true
             description: |
-                Wire name of the additional metric field the record is on, `additional-metrics.<rawKey>`.
-                Percent-encode it as a query value; it is never a path segment.
+                Wire name of the field the record is on: `additional-metrics.<rawKey>` (256 characters at most)
+                or `custom.<name>` (a `<name>` of 256 characters at most). Percent-encode it as a query value;
+                it is never a path segment.
             example: "additional-metrics.keyword_mcp-proxy_tools/call"
             schema:
                 type: string
-                maxLength: 256
+                maxLength: 263
         catalogOriginsParam:
             name: origin
             in: query
@@ -2668,9 +2818,10 @@ components:
         ApiType:
             type: string
             description: |
-                API kind a filter is relevant to. `AUTHZ_DECISION` is not an API kind: it is the
-                scope token of the decisions screen, and a filter carrying it is offered there.
-            enum: [HTTP_PROXY, LLM, MESSAGE, MCP, A2A, NATIVE, EDGE, AUTHZ, AUTHZ_DECISION]
+                API kind a filter is relevant to. `AUTHZ_DECISION` and `GUARDRAIL_DECISION` are not API
+                kinds: each is the scope token of one kind of decision record, and a filter carrying it
+                is offered for those records.
+            enum: [HTTP_PROXY, LLM, MESSAGE, MCP, A2A, NATIVE, EDGE, AUTHZ, AUTHZ_DECISION, GUARDRAIL_DECISION]
 
         FilterType:
             type: string
@@ -2745,7 +2896,10 @@ components:
                 `additional-metrics.<rawKey>` for an additional metric field with no built-in name
                 (`additional-metrics.long_failover_count`) and, in the filter catalog, for a key a built-in
                 metric reads and no built-in filter reads (`additional-metrics.long_llm-proxy_tokens-sent`,
-                `origin: BUILT_IN`).
+                `origin: BUILT_IN`), or `custom.<name>` for a custom metric the assign-metrics policy writes,
+                a `KEYWORD` entry of the `custom` namespace: `DECLARED` and labelled by its record when one
+                describes it, `DISCOVERED` and labelled from its name like an additional key otherwise
+                (`custom.customer.tier` → "Customer tier").
             properties:
                 origin:
                     $ref: "#/components/schemas/CatalogOrigin"
@@ -2755,7 +2909,8 @@ components:
                         Key of the additional metric this entry reads, as a plugin or the gateway writes it and as
                         it appears in the `additionalMetrics` of a log. Its prefix is the value type. Present on
                         every entry backed by an additional metric, built-in ones included (`MCP_PROXY_TOOL`
-                        reads `keyword_mcp-proxy_tools/call`); absent otherwise.
+                        reads `keyword_mcp-proxy_tools/call`); absent otherwise. On a custom metric, the wire name
+                        `custom.<name>`, so it never reads as the additional metric key of the same spelling.
                     example: long_failover_count
                 valueType:
                     $ref: "#/components/schemas/AdditionalMetricValueType"
@@ -2783,10 +2938,11 @@ components:
                         or `DISCOVERED` entry: a namespace a Gravitee component writes under (`llm-proxy`,
                         `pii`, `semantic-caching`, `mcp-proxy`, `native-kafka`, `webhook`, `edge`, `authz`,
                         `failover`, `quota`), which ties the key to the API kinds in the entry's `apiTypes`, or
-                        `custom` for a user key (`<type>_custom_<name>`), tied to none. Absent when the namespace
-                        is none of those, the key then tied to no kind and its segment kept in the derived
-                        label, and on `BUILT_IN` entries, scoped by their own catalog. The namespaces and their
-                        kinds are a static map of the server until each plugin describes its keys (OBS-194).
+                        `custom` for a user key (`<type>_custom_<name>` or `custom.<name>`), tied to none. Absent
+                        when the namespace is none of those, the key then tied to no kind and its segment kept in
+                        the derived label, and on `BUILT_IN` entries, scoped by their own catalog. The namespaces
+                        and their kinds are a static map of the server until each plugin describes its keys
+                        (OBS-194).
                     example: llm-proxy
 
         FilterSpec:
@@ -2806,7 +2962,9 @@ components:
                         built-in filter serves is `additional-metrics.<rawKey>`, a key a built-in metric reads
                         included (`origin: BUILT_IN`), where `rawKey` is a type prefix followed by one or more
                         segments of letters, digits, `-`, `_` and `/` joined by single dots, 256 characters at
-                        most. The two forms never collide.
+                        most. A custom metric, a value the assign-metrics policy writes, is `custom.<name>`, where
+                        `name` is the key as written, 1 to 256 characters, not blank, with no leading or trailing
+                        dot, no `..`, and none of `"`, `\` and `*`. The three forms never collide.
                     example: HTTP_GATEWAY_RESPONSE_TIME
                 label:
                     type: string
@@ -2847,10 +3005,10 @@ components:
                         `DECLARED` or `DISCOVERED` entry, the kinds its `namespace` ties the key to; `[]` when it
                         is not tied to a kind (unknown namespace), since documents do not record which API kind
                         wrote a key:
-                        such an entry applies to the request rows of every API kind and never to the decisions
-                        screen (`AUTHZ_DECISION`). A narrowing `apiType` query keeps an entry carrying kinds when
-                        the request shares one, and an entry carrying none for any API kind, dropping it for
-                        `AUTHZ_DECISION` alone.
+                        such an entry applies to the request rows of every API kind and never to decision records
+                        (`AUTHZ_DECISION`, `GUARDRAIL_DECISION`). A narrowing `apiType` query keeps an entry carrying
+                        kinds when the request shares one, and an entry carrying none for any API kind, dropping it
+                        when only decision records are asked.
                     items:
                         $ref: "#/components/schemas/ApiType"
 
@@ -2868,10 +3026,12 @@ components:
                     description: |
                         `true` when the discovery behind the `DISCOVERED` entries was cut: the environment's documents
                         carry more additional metric fields than the catalog lists (the most recently seen are listed,
-                        the others left out), or the discovery pass ran out of time or failed (the catalog is then served
-                        with what it found, possibly no `DISCOVERED` entry). `BUILT_IN` and `DECLARED` entries are never
+                        the others left out), the index mapping holds more than 5 000 such fields (each environment
+                        probes them all up to that bound, so another environment's fields never hide its own), or the
+                        discovery pass ran out of time or failed (the catalog is then served with what it found,
+                        possibly no `DISCOVERED` entry). `BUILT_IN` and `DECLARED` entries are never
                         left out. Absent or `false` for a caller who may not read the environment's traffic, and when the
-                        request admits no `DISCOVERED` entry (`apiType=AUTHZ_DECISION` alone, `signal=TRACES`). `origin`
+                        request admits no `DISCOVERED` entry (only decision records asked, `signal=TRACES`). `origin`
                         does not change it: it describes the discovery pass, not the entries kept.
 
         ObservabilityCapabilities:
@@ -3006,8 +3166,8 @@ components:
                     type: array
                     description: |
                         Filter conditions to apply, all ANDed. Validated against the LOGS signal catalog; an
-                        additional metric field `additional-metrics.<type>_<key>` is accepted off the catalog
-                        (see the operation).
+                        additional metric field `additional-metrics.<type>_<key>` or a custom metric
+                        `custom.<name>` is accepted off the catalog (see the operation).
                     items:
                         $ref: "#/components/schemas/FilterCondition"
 
@@ -3040,11 +3200,13 @@ components:
 
                 - `name` is in the catalog and applies to the signal (`unknown_name`, `signal_mismatch`). On
                   analytics and the logs search, a well-formed additional metric field
-                  `additional-metrics.<type>_<key>` is accepted off the catalog, typed by its prefix, whether
-                  or not any request carries it yet;
+                  `additional-metrics.<type>_<key>` is accepted off the catalog, typed by its prefix, and so is
+                  a custom metric `custom.<name>`, a keyword, whether or not any request carries it yet; a
+                  name under one of those two roots that breaks their grammar is `invalid_name`, its message
+                  naming the rule;
                 - `operator` is one the filter advertises, or the value type of an additional metric field
-                  takes (`unsupported_operator`): `EQ`/`IN` on `keyword_`, `EQ`/`GTE`/`LTE` on `long_`,
-                  `int_` and `double_`, `EQ` on `bool_`, none on `string_` and `json_`;
+                  takes (`unsupported_operator`): `EQ`/`IN` on `keyword_` and `custom.<name>`, `EQ`/`GTE`/`LTE`
+                  on `long_`, `int_` and `double_`, `EQ` on `bool_`, none on `string_` and `json_`;
                 - `value` is a scalar or an array of scalars, with no null element (`invalid_value_shape`);
                 - `IN` and `NOT_IN` take one or more values, every other operator exactly one
                   (`invalid_arity`, `blank_value`);
@@ -3060,7 +3222,7 @@ components:
             properties:
                 name:
                     type: string
-                    description: Canonical filter name from the catalog, or an additional metric field name on analytics and the logs search.
+                    description: Canonical filter name from the catalog, or an additional metric or custom field name on analytics and the logs search.
                     example: HTTP_STATUS
                 operator:
                     $ref: "#/components/schemas/FilterOperator"
@@ -3084,6 +3246,9 @@ components:
                 Full merged log detail combining enriched metadata from the `v4-metrics` index
                 and HTTP payloads (headers + body) from the `v4-log` index. Returned by
                 `GET /observability/logs/{requestId}?apiId=`.
+            required:
+                - additionalMetrics
+                - customMetrics
             properties:
                 requestId:
                     type: string
@@ -3121,11 +3286,11 @@ components:
                 clientIdentifier:
                     type: string
                     description: Client identifier extracted by the gateway.
-                timestamp:
-                    type: string
-                    format: date-time
-                    description: ISO-8601 instant the request was received.
-                    example: "2026-06-10T14:32:01Z"
+                timestampEpochMs:
+                    type: integer
+                    format: int64
+                    description: Instant the request was received, in milliseconds since the epoch.
+                    example: 1781101921000
                 requestEnded:
                     type: boolean
                     description: Whether the full request/response cycle completed.
@@ -3191,6 +3356,13 @@ components:
                     type: string
                     description: IP address of the client.
                     example: "203.0.113.42"
+                user:
+                    type: string
+                    description: >-
+                        End user of the call, as the JWT or OAuth2 plan reported it (the claim set as
+                        `userClaim`, `sub` by default). Absent unless the organization setting
+                        `logging.user.displayed` is on.
+                    example: "00000000-0000-0000-0000-0000000000a1"
                 requestContentLength:
                     type: integer
                     format: int64
@@ -3231,8 +3403,20 @@ components:
                         $ref: "#/components/schemas/LogEntryWarning"
                 additionalMetrics:
                     type: object
-                    description: Extra metrics attached by plugins or custom policies.
+                    description: |
+                        Extra metrics attached by plugins or custom policies. An empty object when the request
+                        carries none; never omitted.
                     additionalProperties: true
+                customMetrics:
+                    type: object
+                    description: |
+                        Custom metrics of the request, as the assign-metrics policy writes them: the value of the
+                        field `custom.<name>` is keyed by `<name>`, without the `custom.` prefix, as stored. An empty
+                        object when the request carries none; never omitted.
+                    additionalProperties:
+                        type: string
+                    example:
+                        customer-tier: "gold"
                 subscriptionId:
                     type: string
                     description: Identifier of the subscription the request was matched to.
@@ -3257,6 +3441,29 @@ components:
                     type: string
                     description: Kafka `client.id` reported by the client (native rows only).
                     example: "orders-consumer"
+                clientSoftwareName:
+                    type: string
+                    description: |
+                        Kafka client library advertised at the handshake (native rows only); the literal `unknown`
+                        when the client advertises none.
+                    example: "librdkafka"
+                clientSoftwareVersion:
+                    type: string
+                    description: Version of the Kafka client library advertised at the handshake (native rows only).
+                    example: "2.3.0"
+                securityType:
+                    type: string
+                    description: |
+                        Credential type the native Kafka connection authenticated with (native rows only); a root
+                        field of the document, not an additional metric.
+                    example: "OAUTH2"
+                securityToken:
+                    type: string
+                    description: |
+                        Credential identifier of a native Kafka connection (native rows only), served only when
+                        `securityType` is `OAUTH2` or `JWT`, whose token is a client id; never for any other type, an
+                        API key included.
+                    example: "orders-client"
                 brokerId:
                     type: string
                     description: Identifier of the Kafka broker involved (native rows only).
@@ -3315,6 +3522,9 @@ components:
                 Light log row from the `v4-metrics` Elasticsearch index. Fields are enriched
                 server-side with display names so the UI can render without additional round-trips.
                 Null fields are omitted from the JSON response (`@JsonInclude(NON_NULL)`).
+            required:
+                - additionalMetrics
+                - customMetrics
             properties:
                 apiId:
                     type: string
@@ -3331,11 +3541,11 @@ components:
                         that belongs to another kind through its entrypoint: an MCP call on an `HTTP_PROXY`
                         API reads `HTTP_PROXY`.
                     example: "HTTP_PROXY"
-                timestamp:
-                    type: string
-                    format: date-time
-                    description: ISO-8601 instant the request was received by the gateway.
-                    example: "2026-06-10T14:32:01Z"
+                timestampEpochMs:
+                    type: integer
+                    format: int64
+                    description: Instant the request was received by the gateway, in milliseconds since the epoch.
+                    example: 1781101921000
                 requestId:
                     type: string
                     description: Unique identifier of the gateway request.
@@ -3414,6 +3624,11 @@ components:
                 subscriptionId:
                     type: string
                     description: Identifier of the subscription the request was matched to.
+                user:
+                    type: string
+                    description: >-
+                        End user of the call, as the JWT or OAuth2 plan reported it. Absent unless the
+                        organization setting `logging.user.displayed` is on.
                 message:
                     type: string
                     description: Error or diagnostic message attached to the log entry.
@@ -3433,8 +3648,20 @@ components:
                         $ref: "#/components/schemas/LogEntryWarning"
                 additionalMetrics:
                     type: object
-                    description: Extra metrics attached by plugins or custom policies.
+                    description: |
+                        Extra metrics attached by plugins or custom policies. An empty object when the request
+                        carries none; never omitted.
                     additionalProperties: true
+                customMetrics:
+                    type: object
+                    description: |
+                        Custom metrics of the request, as the assign-metrics policy writes them: the value of the
+                        field `custom.<name>` is keyed by `<name>`, without the `custom.` prefix, as stored. An empty
+                        object when the request carries none; never omitted.
+                    additionalProperties:
+                        type: string
+                    example:
+                        customer-tier: "gold"
                 mcpMethod:
                     type: string
                     description: MCP method name (present only for `MCP` API type requests).
@@ -3460,6 +3687,16 @@ components:
                     type: string
                     description: Kafka `client.id` reported by the client (native rows only).
                     example: "orders-consumer"
+                clientSoftwareName:
+                    type: string
+                    description: |
+                        Kafka client library advertised at the handshake (native rows only); the literal `unknown`
+                        when the client advertises none.
+                    example: "librdkafka"
+                clientSoftwareVersion:
+                    type: string
+                    description: Version of the Kafka client library advertised at the handshake (native rows only).
+                    example: "2.3.0"
                 brokerId:
                     type: string
                     description: Identifier of the Kafka broker involved (native rows only).
@@ -3478,6 +3715,8 @@ components:
                     example: "Standalone API"
                 authz:
                     $ref: "#/components/schemas/AuthzDecision"
+                guardrail:
+                    $ref: "#/components/schemas/GuardrailDecision"
 
         AuthzDecision:
             type: object
@@ -3585,6 +3824,97 @@ components:
                     description: Effect of the policy.
                     example: "FORBID"
 
+        GuardrailDecision:
+            type: object
+            description: |
+                What a Guardrail decided on a call, carried by a decision row. Present only on rows returned
+                for `RECORD_TYPE=GUARDRAIL_DECISION`. It names rules and where they matched; the gateway
+                records no content of the exchange itself, but a step's `reason` is what its guardrail
+                policy wrote and may quote what it matched. The request-shaped fields of `LogEntry` (`method`, `status`,
+                `uri`, `gatewayResponseTime`) are absent on these rows.
+            properties:
+                eventId:
+                    type: string
+                    description: Identifier of the decision event, unique per run of a Guardrail.
+                guardrailId:
+                    type: string
+                    description: Identifier of the Guardrail that decided.
+                revision:
+                    type: string
+                    description: Deployed revision of the Guardrail that ran. Absent when the Guardrail was not deployed.
+                    example: "3"
+                checkpoint:
+                    type: string
+                    description: Where in the call the Guardrail ran — the phase, then the type of the API.
+                    example: "request.llm-proxy"
+                outcome:
+                    type: string
+                    description: What the guardrail policies concluded.
+                    enum: [ALLOW, DENY, TRANSFORM, INDETERMINATE]
+                enforced:
+                    type: string
+                    description: What the gateway did with the call. Differs from `outcome` when a guardrail policy denies without ending the call.
+                    enum: [ALLOW, DENY, TRANSFORM]
+                transformationType:
+                    type: string
+                    description: The most destructive rewrite of the run. Present when the exchange was rewritten.
+                    enum: [REDACT, MASK, REWRITE]
+                verdict:
+                    type: string
+                    description: On a refusal, the verdict of the last guardrail policy that refused, or the key of the failure that ended the call.
+                steps:
+                    type: array
+                    description: The guardrail policy sequence, one step per guardrail policy that recorded a verdict, in the order they ran.
+                    items:
+                        $ref: "#/components/schemas/GuardrailPolicyStep"
+                findings:
+                    type: array
+                    description: What the guardrail policies found.
+                    items:
+                        $ref: "#/components/schemas/GuardrailFinding"
+                durationNanos:
+                    type: integer
+                    format: int64
+                    description: Time the run took, in nanoseconds.
+
+        GuardrailPolicyStep:
+            type: object
+            description: One guardrail policy of a Guardrail's sequence, as it ran on the call.
+            properties:
+                guardrailPolicy:
+                    type: string
+                    description: Name of the guardrail policy.
+                    example: "Block credentials"
+                verdict:
+                    type: string
+                    description: What the guardrail policy concluded, in its own words.
+                    example: "BLOCK"
+                reason:
+                    type: string
+                    description: Why, as the guardrail policy gave it. Absent when it gave none.
+                    example: "Blocked by guardrail; llm-rule matched: messages[0].user"
+
+        GuardrailFinding:
+            type: object
+            description: A rule that matched during a run of a Guardrail, and where.
+            properties:
+                guardrailPolicy:
+                    type: string
+                    description: Name of the guardrail policy that found it.
+                    example: "Block credentials"
+                rule:
+                    type: string
+                    description: What matched. Absent for a guardrail policy making a single check, which names no rule.
+                    example: "aws-access-key"
+                location:
+                    type: string
+                    description: Where in the exchange it matched. Never the matched text.
+                    example: "$.messages[0].content"
+                effect:
+                    type: string
+                    description: What the guardrail policy that found it concluded.
+                    enum: [ALLOW, DENY, TRANSFORM]
+
         LogEntryWarning:
             type: object
             description: |
@@ -3642,20 +3972,21 @@ components:
                         `long_`, `int_` or `double_` key (`additional-metrics.long_failover_count`). Such a
                         field is measured over the requests carrying it, on the HTTP request documents,
                         and a well-formed one no request carries answers like an empty window. A field of
-                        another type is refused (`observability.query.not_a_metric`).
+                        another type, and a custom metric `custom.<name>`, is refused
+                        (`observability.query.not_a_metric`).
                     example: "HTTP_REQUESTS"
                 measures:
                     type: array
                     description: |
-                        Aggregation functions to apply. Valid values: `COUNT`, `AVG`, `MIN`, `MAX`,
-                        `SUM`, `P50`, `P90`, `P95`, `P99`, `PERCENTAGE`, among those the metric's definition
-                        lists; an additional metric field takes all but `PERCENTAGE`. `COUNT` counts the requests
-                        carrying the metric's value (messages on a message metric) and `SUM` totals the value: the
-                        token or cost total on an LLM metric (`LLM_PROMPT_TOKEN_SENT`, …), the field's total on an
-                        additional metric field. `AVG`, `MIN`, `MAX` and the percentiles are computed over the
-                        documents carrying the value. An LLM total (`LLM_PROMPT_TOTAL_TOKEN`,
-                        `LLM_PROMPT_TOKEN_TOTAL_COST`) adds the sent and received values of each request carrying at
-                        least one of them.
+                        Aggregation functions to apply. Valid values: `COUNT`, `AVG`, `MIN`, `MAX`, `SUM`, `P50`, `P90`,
+                        `P95`, `P99`, `PERCENTAGE`, among those the metric's definition lists; an additional metric
+                        field takes all but `PERCENTAGE`. `COUNT` counts the documents carrying the metric's value
+                        (requests, the events of an Edge, Native or AuthZ metric; on a message metric, the messages
+                        their increments add up to) and `SUM` totals the value: the token or cost total on an LLM metric
+                        (`LLM_PROMPT_TOKEN_SENT`, …), the field's total on an additional metric field. `AVG`, `MIN`,
+                        `MAX` and the percentiles are computed over the documents carrying the value. An LLM total
+                        (`LLM_PROMPT_TOTAL_TOKEN`, `LLM_PROMPT_TOKEN_TOTAL_COST`) adds the sent and received values of
+                        each request carrying at least one of them.
                     items:
                         type: string
                     example: ["COUNT"]
@@ -3758,6 +4089,20 @@ components:
                     minItems: 1
                     items:
                         $ref: "#/components/schemas/MetricQuery"
+                scopeBy:
+                    type: array
+                    nullable: true
+                    maxItems: 3
+                    description: |
+                        The `by` of the facets request these measures total, e.g. a table's Total row. Scopes
+                        the measures like that request's buckets and never groups them: a field identifying
+                        callers reads only the APIs whose logs the caller reads, without the AI-workspace
+                        widening; any other field changes nothing. Accepts the names `by` accepts, refusing
+                        the others the same way; a `null` entry is refused (`observability.query.null_entry`).
+                        Absent or empty, the measures read the APIs whose analytics the caller reads.
+                    items:
+                        type: string
+                    example: ["USER"]
 
         AnalyticsFacetsRequest:
             type: object
@@ -3783,8 +4128,9 @@ components:
                         Facet dimensions to break down by (e.g. `API`, `HTTP_STATUS`,
                         `HTTP_METHOD`, `APPLICATION`, `PLAN`, `GATEWAY`, `LLM_PROXY_MODEL`), or additional
                         metric fields `additional-metrics.<type>_<key>` on the request metrics: a `keyword_` or
-                        `bool_` field at any level, a number field as the last one with `ranges`. A malformed
-                        name is refused with a 400 naming it.
+                        `bool_` field at any level, a number field as the last one with `ranges`. A custom
+                        metric `custom.<name>` groups by its values at any level, like a `keyword_` field. A
+                        malformed name is refused with a 400 naming it.
                     items:
                         type: string
                     example: ["API"]
@@ -3862,10 +4208,18 @@ components:
                 value:
                     type: number
                     description: |
-                        Computed value. `AVG`, `MIN`, `MAX` and the percentiles are computed over the documents
-                        carrying the metric's value. On every metric, built-in or additional, `value` is absent for
-                        them over a window or bucket without any such document, while `COUNT`, `SUM` and `PERCENTAGE`
-                        are 0. Values are numbers of double precision, so a whole number above 2^53 is rounded.
+                        Computed value. `AVG`, `MIN`, `MAX` and the percentiles are computed over the documents carrying
+                        the metric's value. On a built-in or an additional metric, `value` is absent for them over a
+                        window or bucket without any such document, while `COUNT`, `SUM` and `PERCENTAGE` are 0, with
+                        four exceptions: a Native operation duration reads 0 over Native events without an operation
+                        sample; an HTTP or message facet ranked by `AVG`, `MIN`, `MAX` or a percentile, and any facet of
+                        an additional metric field, holds only the groups carrying the value; a facet or time-series
+                        group of `HTTP_ERRORS` (requests answered with a 4xx or 5xx status) or `EDGE_HEARTBEAT_COUNT`
+                        (Edge heartbeats) is computed over the requests the metric counts only, so a terms facet holds
+                        only their groups while a range facet such as `HTTP_STATUS_CODE_GROUP` still lists every
+                        range, at 0 when none of them falls in it; and an AuthZ facet or time-series group the metric
+                        never counted is left out. Values are numbers of double precision, so a whole number above 2^53
+                        is rounded.
                     example: 42
 
         MetricResult:
@@ -3885,12 +4239,12 @@ components:
                 unit:
                     type: string
                     description: |
-                        Unit of the metric values, one of the named units of `MetricDefinition.unit`. A `COUNT`
-                        is a number of requests (messages on a message metric) whatever the metric's unit: an
-                        entry reading `COUNT` only is served `COUNT`, without `currency`, on a built-in and an
-                        additional metric alike. An entry mixing `COUNT` with other measures keeps the metric's
-                        unit, which applies to its measures other than `COUNT`; on an additional metric field it
-                        is then absent: the field's declared unit is served by the metric definitions.
+                        Unit of the metric values, one of the named units of `MetricDefinition.unit`. A `COUNT` is a
+                        number of requests, messages, or events of an Edge, Native or AuthZ metric, whatever the
+                        metric's unit: an entry reading `COUNT` only is served `COUNT`, without `currency`, on a
+                        built-in and an additional metric alike. An entry mixing `COUNT` with other measures keeps the
+                        metric's unit, which applies to its measures other than `COUNT`; on an additional metric field
+                        it is then absent: the field's declared unit is served by the metric definitions.
                     example: "COUNT"
                 currency:
                     type: string
@@ -3972,12 +4326,12 @@ components:
                 unit:
                     type: string
                     description: |
-                        Unit of the metric values, one of the named units of `MetricDefinition.unit`. A `COUNT`
-                        is a number of requests (messages on a message metric) whatever the metric's unit: an
-                        entry reading `COUNT` only is served `COUNT`, without `currency`, on a built-in and an
-                        additional metric alike. An entry mixing `COUNT` with other measures keeps the metric's
-                        unit, which applies to its measures other than `COUNT`; on an additional metric field it
-                        is then absent.
+                        Unit of the metric values, one of the named units of `MetricDefinition.unit`. A `COUNT` is a
+                        number of requests, messages, or events of an Edge, Native or AuthZ metric, whatever the
+                        metric's unit: an entry reading `COUNT` only is served `COUNT`, without `currency`, on a
+                        built-in and an additional metric alike. An entry mixing `COUNT` with other measures keeps the
+                        metric's unit, which applies to its measures other than `COUNT`; on an additional metric field
+                        it is then absent.
                     example: "COUNT"
                 currency:
                     type: string
@@ -4055,12 +4409,12 @@ components:
                 unit:
                     type: string
                     description: |
-                        Unit of the metric values, one of the named units of `MetricDefinition.unit`. A `COUNT`
-                        is a number of requests (messages on a message metric) whatever the metric's unit: an
-                        entry reading `COUNT` only is served `COUNT`, without `currency`, on a built-in and an
-                        additional metric alike. An entry mixing `COUNT` with other measures keeps the metric's
-                        unit, which applies to its measures other than `COUNT`; on an additional metric field it
-                        is then absent.
+                        Unit of the metric values, one of the named units of `MetricDefinition.unit`. A `COUNT` is a
+                        number of requests, messages, or events of an Edge, Native or AuthZ metric, whatever the
+                        metric's unit: an entry reading `COUNT` only is served `COUNT`, without `currency`, on a
+                        built-in and an additional metric alike. An entry mixing `COUNT` with other measures keeps the
+                        metric's unit, which applies to its measures other than `COUNT`; on an additional metric field
+                        it is then absent.
                     example: "COUNT"
                 currency:
                     type: string
@@ -4276,7 +4630,8 @@ components:
                     description: |
                         Where the entry comes from: `BUILT_IN` for a facet of the engine catalog, `DECLARED` or
                         `DISCOVERED` for a `keyword_` or `bool_` additional metric field of the environment,
-                        named `additional-metrics.<rawKey>` as `by` accepts it.
+                        named `additional-metrics.<rawKey>` as `by` accepts it, and for a custom metric
+                        `custom.<name>` (`DECLARED` when a record describes it).
                 lastSeen:
                     type: string
                     format: date-time
@@ -4420,7 +4775,10 @@ components:
                 widget query would refuse is refused up front, with a 400 naming it:
 
                 - `name` is in the catalog and applies to the `ANALYTICS` signal, since a dashboard
-                  renders analytics widgets, or is a well-formed additional metric field name;
+                  renders analytics widgets, or is a well-formed additional metric field name
+                  `additional-metrics.<type>_<key>` or custom metric `custom.<name>`; a name under one of those
+                  two roots that breaks their grammar is `observability.filter.invalid_name`, its message naming
+                  the rule;
                 - `operator` is one the filter advertises;
                 - a non-empty `value` follows the same rules as a `FilterCondition`;
                 - a field is filtered once per dashboard, with no `GTE` + `LTE` exception
@@ -4548,7 +4906,7 @@ components:
         MetricDefinitionEntry:
             type: object
             description: |
-                One additional metric of the environment, with the catalog flags of `CatalogEntryFlags`: `origin`,
+                One additional or custom metric of the environment, with the catalog flags of `CatalogEntryFlags`: `origin`,
                 `rawKey`, `valueType` and `exposed` are always present here, `lastSeen` and `namespace` as the
                 flags describe them.
                 Unlike the filter catalog, this list also serves entries with `exposed: false`.
@@ -4559,7 +4917,8 @@ components:
                 name:
                     type: string
                     description: |
-                        Wire name: the built-in name of a `BUILT_IN` entry, `additional-metrics.<rawKey>` otherwise.
+                        Wire name: the built-in name of a `BUILT_IN` entry, `additional-metrics.<rawKey>` or
+                        `custom.<name>` otherwise.
                     example: "additional-metrics.double_checkout_basket-value"
                 label:
                     type: string
@@ -4616,7 +4975,7 @@ components:
 
         MetricDefinitionRecord:
             type: object
-            description: The record an environment holds on one additional metric key.
+            description: The record an environment holds on one additional or custom metric key.
             required: [name, rawKey, valueType, exposed, createdAt, updatedAt]
             properties:
                 name:
@@ -4624,9 +4983,14 @@ components:
                     example: "additional-metrics.double_checkout_basket-value"
                 rawKey:
                     type: string
+                    description: |
+                        The key as `CatalogEntryFlags.rawKey` serves it: the additional metric key without its root,
+                        or `custom.<name>` for a custom metric.
                     example: "double_checkout_basket-value"
                 valueType:
-                    $ref: "#/components/schemas/AdditionalMetricValueType"
+                    allOf:
+                        - $ref: "#/components/schemas/AdditionalMetricValueType"
+                    description: Read from the key's type prefix; always `KEYWORD` for a custom metric.
                 label:
                     type: string
                     maxLength: 64
@@ -4636,9 +5000,12 @@ components:
                     maxLength: 512
                 unit:
                     type: string
-                    description: A named unit or a free suffix of at most 16 printable characters, shown as written (see `MetricDefinitionEntry.unit`).
+                    description: A named unit or a free suffix of at most 16 printable characters, shown as written (see `MetricDefinitionEntry.unit`). Never set on a custom metric, which takes no unit.
                 exposed:
                     type: boolean
+                    description: |
+                        Whether the pickers offer the key. `false` keeps it out of the filter and analytics
+                        definitions only: queries, values listings and logs still return its values.
                 createdAt:
                     type: string
                     format: date-time
@@ -4662,10 +5029,14 @@ components:
                     maxLength: 512
                 unit:
                     type: string
-                    description: A named unit or a free suffix of at most 16 printable characters, shown as written (see `MetricDefinitionEntry.unit`).
+                    description: |
+                        A named unit or a free suffix of at most 16 printable characters, shown as written (see
+                        `MetricDefinitionEntry.unit`). Refused on a `custom.<name>` key with
+                        `observability.metric_definition.unit_not_allowed`.
                 exposed:
                     type: boolean
                     default: true
+                    description: Whether the pickers offer the key; `false` is not a redaction (see `MetricDefinitionRecord.exposed`).
 
         DeclareMetricDefinitionRequest:
             type: object
@@ -4675,8 +5046,10 @@ components:
             properties:
                 name:
                     type: string
-                    maxLength: 256
-                    description: Wire name of the field to declare, `additional-metrics.<rawKey>`.
+                    maxLength: 263
+                    description: |
+                        Wire name of the field to declare: `additional-metrics.<rawKey>` (256 characters at most)
+                        or `custom.<name>` (a `<name>` of 256 characters at most).
                     example: "additional-metrics.double_checkout_basket-value"
                 label:
                     type: string
@@ -4686,10 +5059,14 @@ components:
                     maxLength: 512
                 unit:
                     type: string
-                    description: A named unit or a free suffix of at most 16 printable characters, shown as written (see `MetricDefinitionEntry.unit`).
+                    description: |
+                        A named unit or a free suffix of at most 16 printable characters, shown as written (see
+                        `MetricDefinitionEntry.unit`). Refused on a `custom.<name>` key with
+                        `observability.metric_definition.unit_not_allowed`.
                 exposed:
                     type: boolean
                     default: true
+                    description: Whether the pickers offer the key; `false` is not a redaction (see `MetricDefinitionRecord.exposed`).
 
         Error:
             type: object

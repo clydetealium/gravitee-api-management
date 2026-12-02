@@ -20,12 +20,16 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import io.gravitee.apim.core.exception.ValidationDomainException;
+import io.gravitee.apim.core.observability.model.AdditionalMetricField;
 import io.gravitee.gamma.rest.core.observability.exception.InvalidObservabilityQueryException;
+import io.gravitee.gamma.rest.core.observability.filter.domain_service.EndUserDisplayDomainService;
 import io.gravitee.gamma.rest.core.observability.filter.domain_service.ObservabilityFilterValidator;
 import io.gravitee.gamma.rest.core.observability.filter.exception.UnsupportedObservabilityFilterException;
 import io.gravitee.gamma.rest.core.observability.filter.model.ApiType;
@@ -37,6 +41,7 @@ import io.gravitee.gamma.rest.core.observability.filter.model.FilterType;
 import io.gravitee.gamma.rest.core.observability.filter.model.RecordType;
 import io.gravitee.gamma.rest.core.observability.filter.model.Signal;
 import io.gravitee.gamma.rest.core.observability.filter.model.StaticFilters;
+import io.gravitee.gamma.rest.core.observability.filter.port.service_provider.EntrypointScopeProvider;
 import io.gravitee.gamma.rest.core.observability.filter.port.service_provider.FilterRegistry;
 import io.gravitee.gamma.rest.core.observability.logs.domain_service.AccessibleApiScopeDomainService;
 import io.gravitee.gamma.rest.core.observability.logs.model.EntrypointScope;
@@ -87,6 +92,9 @@ class SearchObservabilityLogsUseCaseTest {
 
     private AccessibleApiScopeDomainService accessibleApiScope;
 
+    /** The production provider, watched so a test can say a search never asked it for entrypoints. */
+    private final EntrypointScopeProvider entrypointScopeProvider = spy(new EntrypointScopeProviderAdapter());
+
     private SearchObservabilityLogsUseCase useCase;
 
     @BeforeEach
@@ -97,7 +105,8 @@ class SearchObservabilityLogsUseCaseTest {
             logsDataPort,
             filterValidator,
             accessibleApiScope,
-            new EntrypointScopeProviderAdapter()
+            entrypointScopeProvider,
+            new EndUserDisplayDomainService(organizationId -> false)
         );
 
         when(filterRegistry.getFilters(any(), any())).thenReturn(
@@ -171,14 +180,22 @@ class SearchObservabilityLogsUseCaseTest {
                     "Record Type",
                     FilterType.ENUM,
                     List.of(FilterOperator.EQ, FilterOperator.IN),
-                    List.of(new FilterSpec.EnumValue("REQUEST", "Request"), new FilterSpec.EnumValue("AUTHZ_DECISION", "Authz decision")),
+                    List.of(
+                        new FilterSpec.EnumValue("REQUEST", "Request"),
+                        new FilterSpec.EnumValue("AUTHZ_DECISION", "Authz decision"),
+                        new FilterSpec.EnumValue("GUARDRAIL_DECISION", "Guardrail decision")
+                    ),
                     null,
                     Set.of(Signal.LOGS),
                     io.gravitee.gamma.rest.core.observability.filter.model.ApiType.ALL
                 ),
                 StaticFilters.AUTHZ_OPERATION.toSpec(),
                 StaticFilters.AUTHZ_INDETERMINATE_CAUSE.toSpec(),
-                StaticFilters.URI.toSpec()
+                StaticFilters.GUARDRAIL.toSpec(),
+                StaticFilters.GUARDRAIL_SEARCH.toSpec(),
+                StaticFilters.GUARDRAIL_OUTCOME.toSpec(),
+                StaticFilters.URI.toSpec(),
+                StaticFilters.USER.toSpec()
             )
         );
     }
@@ -414,6 +431,189 @@ class SearchObservabilityLogsUseCaseTest {
             verify(logsDataPort).searchLogs(any(), any(), captor.capture());
             assertThat(captor.getValue().recordType()).isEqualTo(RecordType.AUTHZ_DECISION);
             assertThat(captor.getValue().conditions()).isEmpty();
+        }
+    }
+
+    @Nested
+    class GuardrailDecisionRecordType {
+
+        @Test
+        void should_search_guardrail_decisions_narrowed_on_the_guardrail() {
+            when(logsDataPort.loadAccessibleApis(ORG_ID, ENV_ID)).thenReturn(List.of(new AccessibleApi("api-1", "API One", ApiType.LLM)));
+            when(logsDataPort.searchLogs(any(), any(), any())).thenReturn(new LogsPage(List.of(), 0));
+
+            useCase.execute(
+                input(
+                    new FilterCondition("RECORD_TYPE", FilterOperator.EQ, List.of("GUARDRAIL_DECISION")),
+                    new FilterCondition("GUARDRAIL", FilterOperator.IN, List.of("guardrail-a")),
+                    new FilterCondition("GUARDRAIL_OUTCOME", FilterOperator.IN, List.of("DENY", "TRANSFORM"))
+                )
+            );
+
+            var captor = ArgumentCaptor.forClass(LogsSearchQuery.class);
+            verify(logsDataPort).searchLogs(any(), any(), captor.capture());
+            assertThat(captor.getValue().recordType()).isEqualTo(RecordType.GUARDRAIL_DECISION);
+            assertThat(captor.getValue().apiIds()).containsExactly("api-1");
+            assertThat(captor.getValue().conditions()).extracting(FilterCondition::name).containsExactly("GUARDRAIL", "GUARDRAIL_OUTCOME");
+            // Entrypoints only exist on request documents.
+            assertThat(captor.getValue().entrypointScope()).isNull();
+        }
+
+        @Test
+        void should_carry_the_search_text_to_the_data_port() {
+            when(logsDataPort.loadAccessibleApis(ORG_ID, ENV_ID)).thenReturn(List.of(new AccessibleApi("api-1", "API One", ApiType.LLM)));
+            when(logsDataPort.searchLogs(any(), any(), any())).thenReturn(new LogsPage(List.of(), 0));
+
+            useCase.execute(
+                input(
+                    new FilterCondition("RECORD_TYPE", FilterOperator.EQ, List.of("GUARDRAIL_DECISION")),
+                    new FilterCondition("GUARDRAIL_SEARCH", FilterOperator.CONTAINS, List.of("aws"))
+                )
+            );
+
+            var captor = ArgumentCaptor.forClass(LogsSearchQuery.class);
+            verify(logsDataPort).searchLogs(any(), any(), captor.capture());
+            assertThat(captor.getValue().conditions()).extracting(FilterCondition::name).containsExactly("GUARDRAIL_SEARCH");
+            assertThat(captor.getValue().apisById()).containsKey("api-1");
+        }
+
+        @Test
+        void should_answer_an_empty_page_without_searching_when_the_caller_reads_no_api() {
+            when(logsDataPort.loadAccessibleApis(ORG_ID, ENV_ID)).thenReturn(List.of());
+
+            var output = useCase.execute(input(new FilterCondition("RECORD_TYPE", FilterOperator.EQ, List.of("GUARDRAIL_DECISION"))));
+
+            assertThat(output.data().data()).isEmpty();
+            assertThat(output.data().totalCount()).isZero();
+            verify(logsDataPort, never()).searchLogs(any(), any(), any());
+        }
+
+        @Test
+        void should_refuse_a_guardrail_filter_on_a_request_search_naming_the_record_type_to_ask_for() {
+            assertThatThrownBy(() -> useCase.execute(input(new FilterCondition("GUARDRAIL", FilterOperator.EQ, List.of("guardrail-a")))))
+                .isInstanceOf(UnsupportedObservabilityFilterException.class)
+                .hasMessageContaining("GUARDRAIL")
+                .hasMessageContaining("RECORD_TYPE = GUARDRAIL_DECISION")
+                .extracting("technicalCode")
+                .isEqualTo("observability.filter.requires_guardrail_decision_record_type");
+        }
+
+        @Test
+        void should_refuse_a_filter_the_guardrail_decision_search_cannot_apply() {
+            assertThatThrownBy(() ->
+                useCase.execute(
+                    input(
+                        new FilterCondition("RECORD_TYPE", FilterOperator.EQ, List.of("GUARDRAIL_DECISION")),
+                        new FilterCondition("AUTHZ_DECISION", FilterOperator.EQ, List.of("FORBID"))
+                    )
+                )
+            )
+                .isInstanceOf(ValidationDomainException.class)
+                .hasMessageStartingWith("Filters [AUTHZ_DECISION] do not apply to RECORD_TYPE=GUARDRAIL_DECISION")
+                .hasMessageContaining("Supported: API, API_TYPE, GUARDRAIL, GUARDRAIL_OUTCOME, GUARDRAIL_SEARCH and the time range")
+                .extracting("technicalCode")
+                .isEqualTo("observability.filter.not_applicable_to_decisions");
+        }
+
+        /** The validator refuses any repeated filter, so a second search is never read as nothing. */
+        @Test
+        void should_refuse_a_second_search_rather_than_read_the_first_one_alone() {
+            assertThatThrownBy(() ->
+                useCase.execute(
+                    input(
+                        new FilterCondition("RECORD_TYPE", FilterOperator.EQ, List.of("GUARDRAIL_DECISION")),
+                        new FilterCondition("GUARDRAIL_SEARCH", FilterOperator.CONTAINS, List.of("aws")),
+                        new FilterCondition("GUARDRAIL_SEARCH", FilterOperator.CONTAINS, List.of("pii"))
+                    )
+                )
+            )
+                .isInstanceOf(ValidationDomainException.class)
+                .extracting("technicalCode")
+                .isEqualTo("observability.filter.repeated");
+        }
+
+        @Test
+        void should_refuse_a_guardrail_filter_on_an_authorization_decision_search() {
+            assertThatThrownBy(() ->
+                useCase.execute(
+                    input(
+                        new FilterCondition("RECORD_TYPE", FilterOperator.EQ, List.of("AUTHZ_DECISION")),
+                        new FilterCondition("GUARDRAIL", FilterOperator.EQ, List.of("guardrail-a"))
+                    )
+                )
+            )
+                .isInstanceOf(ValidationDomainException.class)
+                .hasMessageStartingWith("Filters [GUARDRAIL] do not apply to RECORD_TYPE=AUTHZ_DECISION");
+        }
+
+        @Test
+        void should_refuse_to_search_both_kinds_of_decision_at_once() {
+            assertThatThrownBy(() ->
+                useCase.execute(
+                    input(new FilterCondition("RECORD_TYPE", FilterOperator.IN, List.of("AUTHZ_DECISION", "GUARDRAIL_DECISION")))
+                )
+            )
+                .isInstanceOf(ValidationDomainException.class)
+                .extracting("technicalCode")
+                .isEqualTo("observability.filter.multiple_record_types");
+        }
+
+        /** Entrypoints only exist on request documents: a Guardrail search narrowed by kind reads no entrypoint scope. */
+        @Test
+        void should_not_widen_a_guardrail_search_narrowed_by_kind_with_entrypoint_apis() {
+            when(logsDataPort.loadAccessibleApis(ORG_ID, ENV_ID)).thenReturn(List.of(new AccessibleApi("api-1", "API One", ApiType.LLM)));
+            when(logsDataPort.searchLogs(any(), any(), any())).thenReturn(new LogsPage(List.of(), 0));
+
+            useCase.execute(
+                input(
+                    new FilterCondition("RECORD_TYPE", FilterOperator.EQ, List.of("GUARDRAIL_DECISION")),
+                    new FilterCondition("API_TYPE", FilterOperator.IN, List.of("LLM"))
+                )
+            );
+
+            verifyNoInteractions(entrypointScopeProvider);
+            var captor = ArgumentCaptor.forClass(LogsSearchQuery.class);
+            verify(logsDataPort).searchLogs(any(), any(), captor.capture());
+            assertThat(captor.getValue().entrypointScope()).isNull();
+        }
+
+        @Test
+        void should_match_the_search_text_on_the_names_of_the_apis_in_scope_in_any_case() {
+            when(logsDataPort.loadAccessibleApis(ORG_ID, ENV_ID)).thenReturn(
+                List.of(
+                    new AccessibleApi("api-1", "Support Assistant", ApiType.LLM),
+                    new AccessibleApi("api-2", "Sales ASSISTANT", ApiType.LLM),
+                    new AccessibleApi("api-3", "Billing", ApiType.LLM)
+                )
+            );
+            when(logsDataPort.searchLogs(any(), any(), any())).thenReturn(new LogsPage(List.of(), 0));
+
+            useCase.execute(
+                input(
+                    new FilterCondition("RECORD_TYPE", FilterOperator.EQ, List.of("GUARDRAIL_DECISION")),
+                    new FilterCondition("GUARDRAIL_SEARCH", FilterOperator.CONTAINS, List.of(" assistant "))
+                )
+            );
+
+            var captor = ArgumentCaptor.forClass(LogsSearchQuery.class);
+            verify(logsDataPort).searchLogs(any(), any(), captor.capture());
+            assertThat(captor.getValue().textApiIds()).containsExactlyInAnyOrder("api-1", "api-2");
+        }
+
+        @Test
+        void should_match_no_api_name_without_a_search_text() {
+            when(logsDataPort.loadAccessibleApis(ORG_ID, ENV_ID)).thenReturn(List.of(new AccessibleApi("api-1", "API One", ApiType.LLM)));
+            when(logsDataPort.searchLogs(any(), any(), any())).thenReturn(new LogsPage(List.of(), 0));
+
+            useCase.execute(input(new FilterCondition("RECORD_TYPE", FilterOperator.EQ, List.of("GUARDRAIL_DECISION"))));
+
+            var captor = ArgumentCaptor.forClass(LogsSearchQuery.class);
+            verify(logsDataPort).searchLogs(any(), any(), captor.capture());
+            assertThat(captor.getValue().textApiIds()).isEmpty();
+        }
+
+        private SearchObservabilityLogsUseCase.Input input(FilterCondition... conditions) {
+            return new SearchObservabilityLogsUseCase.Input(ORG_ID, ENV_ID, List.of(conditions), FROM, TO, 1, 20);
         }
     }
 
@@ -655,13 +855,47 @@ class SearchObservabilityLogsUseCaseTest {
         @Test
         void should_reject_a_malformed_additional_metric_name_naming_it() {
             var malformed = "additional-metrics.keyword_bad\"name";
+            when(filterRegistry.nameRefusal(malformed)).thenReturn(DYNAMIC_SPECS.nameRefusal(malformed));
             var filters = List.of(new FilterCondition(malformed, FilterOperator.EQ, List.of("x")));
 
             assertThatThrownBy(() -> useCase.execute(new SearchObservabilityLogsUseCase.Input(ORG_ID, ENV_ID, filters, FROM, TO, 1, 20)))
-                .hasMessage("Filter '" + malformed + "' is not supported by this backend")
+                .hasMessage("Filter '" + malformed + "' is not a valid field name: " + AdditionalMetricField.ADDITIONAL_METRIC_NAME_RULE)
                 .extracting("technicalCode")
-                .isEqualTo("observability.filter.unknown_name");
+                .isEqualTo("observability.filter.invalid_name");
             verifyNoInteractions(logsDataPort);
+        }
+
+        @Test
+        void should_refuse_an_end_user_condition_before_any_data_access_while_the_organization_does_not_display_it() {
+            var filters = List.of(new FilterCondition("USER", FilterOperator.IN, List.of("idp-subject-42")));
+
+            assertThatThrownBy(() -> useCase.execute(new SearchObservabilityLogsUseCase.Input(ORG_ID, ENV_ID, filters, FROM, TO, 1, 20)))
+                .isInstanceOf(UnsupportedObservabilityFilterException.class)
+                .extracting("technicalCode")
+                .isEqualTo("observability.filter.end_user_not_displayed");
+            verifyNoInteractions(logsDataPort);
+        }
+
+        @Test
+        void should_hand_an_end_user_condition_to_the_engine_once_the_organization_displays_it() {
+            var displaying = new SearchObservabilityLogsUseCase(
+                logsDataPort,
+                new ObservabilityFilterValidator(filterRegistry),
+                accessibleApiScope,
+                new EntrypointScopeProviderAdapter(),
+                new EndUserDisplayDomainService(ORG_ID::equals)
+            );
+            when(logsDataPort.loadAccessibleApis(ORG_ID, ENV_ID)).thenReturn(
+                List.of(new AccessibleApi("api-1", "API 1", ApiType.HTTP_PROXY))
+            );
+            when(logsDataPort.searchLogs(eq(ORG_ID), eq(ENV_ID), any())).thenReturn(LogsPage.EMPTY);
+            var userCondition = new FilterCondition("USER", FilterOperator.IN, List.of("idp-subject-42"));
+
+            displaying.execute(new SearchObservabilityLogsUseCase.Input(ORG_ID, ENV_ID, List.of(userCondition), FROM, TO, 1, 20));
+
+            var captor = ArgumentCaptor.forClass(LogsSearchQuery.class);
+            verify(logsDataPort).searchLogs(any(), any(), captor.capture());
+            assertThat(captor.getValue().conditions()).containsExactly(userCondition);
         }
 
         @Test

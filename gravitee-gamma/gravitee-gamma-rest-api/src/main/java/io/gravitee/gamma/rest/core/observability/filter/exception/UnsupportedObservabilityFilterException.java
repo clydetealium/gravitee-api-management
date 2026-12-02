@@ -15,6 +15,7 @@
  */
 package io.gravitee.gamma.rest.core.observability.filter.exception;
 
+import io.gravitee.apim.core.analytics_engine.exception.InvalidQueryException;
 import io.gravitee.apim.core.exception.ValidationDomainException;
 import io.gravitee.gamma.rest.core.observability.filter.model.Signal;
 import java.util.List;
@@ -31,6 +32,20 @@ public class UnsupportedObservabilityFilterException extends ValidationDomainExc
 
     public static UnsupportedObservabilityFilterException nameRequired() {
         return new UnsupportedObservabilityFilterException("The name of the filter is required", "observability.filter.name_required");
+    }
+
+    /** A name under a dynamic root ({@code custom.}, {@code additional-metrics.}) that breaks the field grammar. */
+    public static UnsupportedObservabilityFilterException invalidName(String name, String rule) {
+        return new UnsupportedObservabilityFilterException(
+            "Filter '" + name + "' is not a valid field name: " + rule,
+            "observability.filter.invalid_name"
+        );
+    }
+
+    /** The apim core's refusal, so the Management API v2 and Gamma answer with one message and technical code. */
+    public static UnsupportedObservabilityFilterException endUserNotDisplayed() {
+        var refusal = InvalidQueryException.forEndUserNotDisplayed();
+        return new UnsupportedObservabilityFilterException(refusal.getMessage(), refusal.getTechnicalCode());
     }
 
     public static UnsupportedObservabilityFilterException unknownName(String name) {
@@ -143,6 +158,13 @@ public class UnsupportedObservabilityFilterException extends ValidationDomainExc
         return new UnsupportedObservabilityFilterException(
             "Filter '" + filterName + "' applies to authorization decision records only: add the condition RECORD_TYPE = AUTHZ_DECISION",
             "observability.filter.requires_decision_record_type"
+        );
+    }
+
+    public static UnsupportedObservabilityFilterException requiresGuardrailDecisionRecordType(String filterName) {
+        return new UnsupportedObservabilityFilterException(
+            "Filter '" + filterName + "' applies to Guardrail decision records only: add the condition RECORD_TYPE = GUARDRAIL_DECISION",
+            "observability.filter.requires_guardrail_decision_record_type"
         );
     }
 

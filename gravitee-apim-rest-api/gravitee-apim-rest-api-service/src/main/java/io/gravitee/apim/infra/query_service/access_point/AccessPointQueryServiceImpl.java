@@ -20,6 +20,7 @@ import io.gravitee.apim.core.access_point.query_service.AccessPointQueryService;
 import io.gravitee.apim.infra.adapter.AccessPointAdapter;
 import io.gravitee.repository.exceptions.TechnicalException;
 import io.gravitee.repository.management.api.AccessPointRepository;
+import io.gravitee.repository.management.model.AccessPointTarget;
 import io.gravitee.rest.api.service.common.ReferenceContext;
 import io.gravitee.rest.api.service.exceptions.TechnicalManagementException;
 import java.util.ArrayList;
@@ -156,6 +157,65 @@ public class AccessPointQueryServiceImpl implements AccessPointQueryService {
                 String.format("An error occurs while getting portal api access point for environment '%s'", environmentId),
                 e
             );
+        }
+    }
+
+    @Override
+    public List<AccessPoint> getPortalInstanceAccessPoints() {
+        try {
+            return findAccessPoints(AccessPoint.Target.PORTAL_INSTANCE);
+        } catch (TechnicalException e) {
+            throw new TechnicalManagementException("An error occurs while getting all portal instance access points", e);
+        }
+    }
+
+    @Override
+    public List<AccessPoint> getPortalInstanceAccessPoints(final String environmentId) {
+        try {
+            return findAccessPoints(
+                AccessPoint.ReferenceType.ENVIRONMENT,
+                environmentId,
+                AccessPoint.Target.PORTAL_INSTANCE,
+                true
+            ).toList();
+        } catch (TechnicalException e) {
+            throw new TechnicalManagementException(
+                String.format("An error occurs while getting portal instance access points for environment '%s'", environmentId),
+                e
+            );
+        }
+    }
+
+    @Override
+    public List<AccessPoint> findPortalInstancesByHost(final String host) {
+        try {
+            return accessPointRepository
+                .findByTargetAndHost(AccessPointAdapter.INSTANCE.fromEntity(AccessPoint.Target.PORTAL_INSTANCE), host)
+                .stream()
+                .map(AccessPointAdapter.INSTANCE::toEntity)
+                .toList();
+        } catch (TechnicalException e) {
+            throw new TechnicalManagementException(
+                String.format("An error occurs while getting portal access points on host '%s'", host),
+                e
+            );
+        }
+    }
+
+    @Override
+    public List<AccessPoint> findByHost(final String host) {
+        try {
+            var accessPoints = new ArrayList<AccessPoint>();
+            for (var target : AccessPointTarget.values()) {
+                accessPointRepository
+                    .findByTargetAndHost(target, host)
+                    .stream()
+                    .map(AccessPointAdapter.INSTANCE::toEntity)
+                    .forEach(accessPoints::add);
+            }
+            return accessPoints;
+        } catch (TechnicalException e) {
+            throw new TechnicalManagementException(String.format("An error occurs while getting the access points on host '%s'", host), e);
         }
     }
 

@@ -24,9 +24,11 @@ import io.gravitee.apim.core.UseCase;
 import io.gravitee.apim.core.api.crud_service.ApiCrudService;
 import io.gravitee.apim.core.api.domain_service.ApiIndexerDomainService;
 import io.gravitee.apim.core.api.domain_service.ApiStateDomainService;
+import io.gravitee.apim.core.api.domain_service.DeployApiInternalFlowDomainService;
 import io.gravitee.apim.core.api.domain_service.UpdateApiDomainService;
 import io.gravitee.apim.core.api.domain_service.UpdateNativeApiDomainService;
 import io.gravitee.apim.core.api.domain_service.property.PropertyDomainService;
+import io.gravitee.apim.core.api.exception.ApiChangedConcurrentlyException;
 import io.gravitee.apim.core.api.model.Api;
 import io.gravitee.apim.core.api.model.mapper.V4toV2RollbackOperator;
 import io.gravitee.apim.core.audit.domain_service.AuditDomainService;
@@ -34,6 +36,7 @@ import io.gravitee.apim.core.audit.model.ApiAuditLogEntity;
 import io.gravitee.apim.core.audit.model.AuditInfo;
 import io.gravitee.apim.core.audit.model.event.ApiAuditEvent;
 import io.gravitee.apim.core.cluster.domain_service.ClusterBindingPermissionDomainService;
+import io.gravitee.apim.core.deployment.service_provider.ApiDeploymentGate;
 import io.gravitee.apim.core.event.query_service.EventQueryService;
 import io.gravitee.apim.core.exception.ValidationDomainException;
 import io.gravitee.apim.core.flow.crud_service.FlowCrudService;
@@ -43,8 +46,10 @@ import io.gravitee.apim.core.plan.domain_service.ClosePlanDomainService;
 import io.gravitee.apim.core.plan.domain_service.CreatePlanDomainService;
 import io.gravitee.apim.core.plan.domain_service.UpdatePlanDomainService;
 import io.gravitee.apim.core.plan.query_service.PlanQueryService;
+import io.gravitee.apim.core.secret.domain_service.SecretReferencePermissionDomainService;
 import io.gravitee.definition.model.v4.AbstractApi;
 import io.gravitee.definition.model.v4.flow.AbstractFlow;
+import io.gravitee.definition.model.v4.flow.Flow;
 import io.gravitee.definition.model.v4.nativeapi.NativeApi;
 import io.gravitee.definition.model.v4.nativeapi.NativePlan;
 import io.gravitee.definition.model.v4.plan.AbstractPlan;
@@ -72,6 +77,9 @@ public class RollbackApiUseCase {
     private static final String CLOSE = "close";
     private static final String REOPEN = "reopen";
 
+    /** Shown in the API's deployment history, on the entry republishing the internal flow the rollback restores. */
+    private static final String DEPLOYMENT_LABEL = "Internal flow restored by a rollback";
+
     private final EventQueryService eventQueryService;
     private final ApiCrudService apiCrudService;
     private final UpdateApiDomainService updateApiDomainService;
@@ -88,14 +96,33 @@ public class RollbackApiUseCase {
     private final UpdateNativeApiDomainService updateNativeApiDomainService;
     private final PropertyDomainService propertyDomainService;
     private final ClusterBindingPermissionDomainService clusterBindingPermissionDomainService;
+    private final DeployApiInternalFlowDomainService deployApiInternalFlow;
+    private final ApiDeploymentGate apiDeploymentValidator;
+    private final SecretReferencePermissionDomainService secretReferencePermissionDomainService;
+
+    private void requireRightsForAddedSecretReferences(Input input, Object current, Object rolledBack) {
+        secretReferencePermissionDomainService.validate(
+            input.auditInfo().organizationId(),
+            input.auditInfo().environmentId(),
+            input.auditInfo().actor().userId(),
+            current,
+            rolledBack
+        );
+    }
 
     public void execute(Input input) {
+        // The caller was authorized on the API of the URL, and the deployment to restore is named by an id it hands
+        // over in the body: without this, the authorization proved on one API would be spent on another one.
         Api api = eventQueryService
-            .findApiFromPublishApiEvent(input.eventId)
-            .orElseThrow(() -> new IllegalStateException("Cannot rollback an event that is not a publish event!"));
+            .findApiFromPublishApiEvent(input.auditInfo.environmentId(), input.eventId)
+            .filter(deployed -> input.apiId.equals(deployed.getId()))
+            .orElseThrow(() ->
+                new ValidationDomainException("The event %s is not a deployment of the api %s".formatted(input.eventId, input.apiId))
+            );
         var apiUpdated = switch (api.getApiDefinitionValue()) {
             case io.gravitee.definition.model.v4.Api apiDefinition -> {
                 var toRollback = apiCrudService.get(apiDefinition.getId());
+                requireRightsForAddedSecretReferences(input, toRollback.getApiDefinitionHttpV4(), apiDefinition);
 
                 // Rollback API from API definition without plans
                 var rollbackedApi = toRollback.rollbackTo(apiDefinition);
@@ -105,10 +132,18 @@ public class RollbackApiUseCase {
 
                 keepStoredEncryption(toRollback.getApiDefinitionHttpV4(), rollbackedApi.getApiDefinitionHttpV4());
 
+                // What this rollback republishes is the internal flow of the revision and nothing else, so that is
+                // what is judged — and before anything is written, so an API whose revision names a Guardrail that is
+                // gone stays exactly as it is, definition, index and gateways alike.
+                apiDeploymentValidator.validateInternalFlowDeployable(rollbackedApi);
+                deployApiInternalFlow.ensureRunningDeploymentReadable(input.auditInfo.environmentId(), toRollback.getId());
+
                 var apiUpdatedV4 = updateApiDomainService.updateV4(rollbackedApi, input.auditInfo);
+                restoreInternalFlow(input.auditInfo, apiUpdatedV4, apiDefinition.getInternalFlow());
 
                 // Rollback plans from API definition plans
                 rollbackPlansV4(apiDefinition.getPlans(), apiUpdatedV4, input.auditInfo);
+
                 yield apiUpdatedV4;
             }
             case io.gravitee.definition.model.Api apiDefinition -> {
@@ -121,6 +156,7 @@ public class RollbackApiUseCase {
                 // flows and search entry) instead of being persisted as a half-converted V2 API.
                 var existingPlans = planQueryService.findAllByApiId(toRollback.getId());
                 validatePlansCanBeRolledBack(apiDefinition.getPlans(), existingPlans);
+                deployApiInternalFlow.ensureRunningDeploymentReadable(input.auditInfo.environmentId(), toRollback.getId());
                 if (
                     apiDefinition.getServices().getDynamicPropertyService() != null &&
                     apiDefinition.getServices().getDynamicPropertyService().isEnabled()
@@ -135,6 +171,14 @@ public class RollbackApiUseCase {
                 apiIndexerDomainService.index(indexerContext, rollbackedApi, apiPrimaryOwner);
 
                 var apiUpdatedV2 = apiCrudService.update(rollbackedApi);
+                // The V2 definition names no Guardrail, and a full save of an API carries no index, so the index is
+                // emptied here by the write that owns it — which also stops the gateways running the steps the V4
+                // definition had. Nothing is left to refuse, which is why this branch asks no module to judge it.
+                if (
+                    !deployApiInternalFlow.clearInternalFlow(input.auditInfo, apiUpdatedV2, apiUpdatedV2.getUpdatedAt(), DEPLOYMENT_LABEL)
+                ) {
+                    throw new ApiChangedConcurrentlyException(api.getId());
+                }
 
                 // Rollback plans from API definition plans
                 var plans = rollbackPlansV2(apiDefinition.getPlans(), existingPlans, input.auditInfo);
@@ -170,13 +214,20 @@ public class RollbackApiUseCase {
                         return rollbackedApi;
                     },
                     // no sanitizing: a rollback restores a definition that was already validated when it was deployed,
-                    // which is what the HTTP branch gets too. Moving back to a cluster binding still needs its membership,
-                    // as the update of a Message API checks.
+                    // which is what the HTTP branch gets too. Moving back to a cluster binding still needs its
+                    // membership, as the update of a Message API checks. No module is asked to judge the definition
+                    // either: this branch republishes nothing, the restored definition only reaching the gateways
+                    // when someone deploys the API, which is where the gate already is.
                     (existing, updated) -> {
                         clusterBindingPermissionDomainService.validate(
                             input.auditInfo().organizationId(),
                             input.auditInfo().environmentId(),
                             input.auditInfo().actor().userId(),
+                            existing.getApiDefinitionNativeV4(),
+                            updated.getApiDefinitionNativeV4()
+                        );
+                        requireRightsForAddedSecretReferences(
+                            input,
                             existing.getApiDefinitionNativeV4(),
                             updated.getApiDefinitionNativeV4()
                         );
@@ -199,13 +250,38 @@ public class RollbackApiUseCase {
         createAuditLog(input.auditInfo, apiUpdated.getId(), apiUpdated.getUpdatedAt());
     }
 
+    /**
+     * Writes the internal flow the rollback restores, the Guardrail index that projects it, and hands it to the
+     * gateways — a Guardrail applies as soon as it is written, so a rollback that takes one away must take it away
+     * from what they run too.
+     *
+     * <p>Two reasons the API update above does not do it. It takes the internal flow from the API <em>as stored</em>
+     * rather than from the definition it is handed — the field is managed by the platform and travels in no
+     * payload — so the restored one would be dropped on the way. And the Guardrail index travels with the definition
+     * it projects in this targeted write only: a full save of an API carries no index, by design, so nothing else
+     * would bring the index back in step with the restored definition.
+     *
+     * <p>The write is conditioned on the update date the rollback just stamped: if another writer moved the API in
+     * between, the rollback fails rather than reporting a success that lost the internal flow it restores.
+     */
+    private void restoreInternalFlow(AuditInfo auditInfo, Api rolledBack, Flow internalFlow) {
+        var restored = rolledBack.withInternalFlow(internalFlow);
+        if (!deployApiInternalFlow.replaceInternalFlow(auditInfo, restored, rolledBack.getUpdatedAt(), DEPLOYMENT_LABEL)) {
+            throw new ApiChangedConcurrentlyException(rolledBack.getId());
+        }
+    }
+
     private void keepStoredEncryption(AbstractApi storedDefinition, AbstractApi restoredDefinition) {
         restoredDefinition.setProperties(
             propertyDomainService.encryptRestoredValuesOfEncryptedKeys(storedDefinition.getProperties(), restoredDefinition.getProperties())
         );
     }
 
-    public record Input(String eventId, AuditInfo auditInfo) {}
+    /**
+     * @param apiId the API the caller was authorized on, which the deployment named by {@code eventId} must be a
+     *     deployment of.
+     */
+    public record Input(String apiId, String eventId, AuditInfo auditInfo) {}
 
     /**
      * Rolls plans back for both V4 API types: the plan domain services already dispatch on {@code api.isNative()}, so

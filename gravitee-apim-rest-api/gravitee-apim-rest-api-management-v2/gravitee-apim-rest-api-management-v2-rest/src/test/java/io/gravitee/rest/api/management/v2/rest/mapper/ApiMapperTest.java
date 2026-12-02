@@ -415,7 +415,7 @@ public class ApiMapperTest {
             return Stream.of(
                 arguments(new OriginContext.Management(), new ManagementOriginContext().origin(BaseOriginContext.OriginEnum.MANAGEMENT)),
                 arguments(
-                    new OriginContext.Kubernetes(OriginContext.Kubernetes.Mode.FULLY_MANAGED),
+                    new OriginContext.Kubernetes(OriginContext.Kubernetes.Mode.FULLY_MANAGED, OriginContext.Origin.KUBERNETES.name()),
                     new KubernetesOriginContext()
                         .mode(KubernetesOriginContext.ModeEnum.FULLY_MANAGED)
                         .syncFrom(KubernetesOriginContext.SyncFromEnum.KUBERNETES)
@@ -433,6 +433,27 @@ public class ApiMapperTest {
                     new KubernetesOriginContext()
                         .mode(KubernetesOriginContext.ModeEnum.FULLY_MANAGED)
                         .syncFrom(KubernetesOriginContext.SyncFromEnum.KUBERNETES)
+                        .origin(BaseOriginContext.OriginEnum.KUBERNETES)
+                ),
+                arguments(
+                    new OriginContext.Kubernetes(OriginContext.Kubernetes.Mode.FULLY_MANAGED, "kubernetes"),
+                    new KubernetesOriginContext()
+                        .mode(KubernetesOriginContext.ModeEnum.FULLY_MANAGED)
+                        .syncFrom(KubernetesOriginContext.SyncFromEnum.KUBERNETES)
+                        .origin(BaseOriginContext.OriginEnum.KUBERNETES)
+                ),
+                arguments(
+                    new OriginContext.Kubernetes(OriginContext.Kubernetes.Mode.FULLY_MANAGED, "unexpected"),
+                    new KubernetesOriginContext()
+                        .mode(KubernetesOriginContext.ModeEnum.FULLY_MANAGED)
+                        .syncFrom(KubernetesOriginContext.SyncFromEnum.MANAGEMENT)
+                        .origin(BaseOriginContext.OriginEnum.KUBERNETES)
+                ),
+                arguments(
+                    new OriginContext.Kubernetes(OriginContext.Kubernetes.Mode.FULLY_MANAGED, null),
+                    new KubernetesOriginContext()
+                        .mode(KubernetesOriginContext.ModeEnum.FULLY_MANAGED)
+                        .syncFrom(KubernetesOriginContext.SyncFromEnum.MANAGEMENT)
                         .origin(BaseOriginContext.OriginEnum.KUBERNETES)
                 ),
                 arguments(

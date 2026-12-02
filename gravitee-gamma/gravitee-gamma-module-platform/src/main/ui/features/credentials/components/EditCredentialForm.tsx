@@ -27,6 +27,7 @@ import { useHasEnvironmentPermission } from '../../../shared/hooks/useEnvironmen
 import { notify } from '../../../shared/notify';
 import { useRotateCredential, useUpdateCredential } from '../hooks/useCredentialMutations';
 import type { Credential } from '../types/credential';
+import { consumerWarningsMessage } from '../utils/credentialConsumers';
 import {
     draftFromCredential,
     rotationValues,
@@ -41,6 +42,9 @@ import { credentialOwnerLabel } from '../utils/credentialOwner';
 import { ENVIRONMENT_SECRET_UPDATE_PERMISSION } from '../utils/credentialPermissions';
 import { CREDENTIAL_ROTATION_WINDOW_NOTE } from '../utils/credentialRotation';
 import { credentialStrategyLabel } from '../utils/credentialStrategies';
+
+// The form leaves the page after a save, so the toast is the only place the user reads these warnings.
+const CONSUMER_WARNING_DURATION_MS = 10_000;
 
 export function EditCredentialForm({ credential }: Readonly<{ credential: Credential }>) {
     const navigate = useNavigate();
@@ -68,11 +72,16 @@ export function EditCredentialForm({ credential }: Readonly<{ credential: Creden
         if (Object.keys(draftErrors).length > 0) {
             return;
         }
+        let updated: Credential;
         try {
-            await updateMutation.mutateAsync({ id: credential.id, payload: toUpdateCredentialPayload(draft, credential) });
+            updated = await updateMutation.mutateAsync({ id: credential.id, payload: toUpdateCredentialPayload(draft, credential) });
         } catch (error) {
             notify.error(userSafeFailureMessage(error, 'The credential could not be updated.'));
             return;
+        }
+        const warnings = consumerWarningsMessage(updated.consumerWarnings);
+        if (warnings) {
+            notify.warning(warnings, { duration: CONSUMER_WARNING_DURATION_MS });
         }
         const values = canUpdateSecrets ? rotationValues(draft) : undefined;
         if (values) {

@@ -37,6 +37,7 @@ import io.gravitee.rest.api.model.MembershipReferenceType;
 import io.gravitee.rest.api.model.PlanEntity;
 import io.gravitee.rest.api.model.PlanStatus;
 import io.gravitee.rest.api.model.SubscriptionEntity;
+import io.gravitee.rest.api.model.alert.AlertReferenceType;
 import io.gravitee.rest.api.service.*;
 import io.gravitee.rest.api.service.common.ExecutionContext;
 import io.gravitee.rest.api.service.common.GraviteeContext;
@@ -54,6 +55,7 @@ import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Mockito;
@@ -248,6 +250,7 @@ public class ApiService_DeleteTest {
         verify(apiMetadataService, times(1)).deleteAllByApi(eq(GraviteeContext.getExecutionContext()), eq(API_ID));
         verify(flowService, times(1)).save(FlowReferenceType.API, API_ID, null);
         verify(removeApiFromSubscriptionFormDomainService, times(1)).removeApi("api-environment", API_ID);
+        verify(alertService, times(1)).deleteAll(AlertReferenceType.API, API_ID);
     }
 
     @Test
@@ -364,6 +367,22 @@ public class ApiService_DeleteTest {
             eq(API_ID),
             anyMap()
         );
+    }
+
+    @Test
+    public void shouldWriteUnpublishEventWhenSyncedFromKubernetesButPublishedToGateways() throws Exception {
+        api.setSyncFrom(Api.ORIGIN_KUBERNETES);
+        when(apiRepository.findById(API_ID)).thenReturn(Optional.of(api));
+        when(eventService.isApiPublishedToGateways(API_ID)).thenReturn(true);
+
+        apiService.delete(GraviteeContext.getExecutionContext(), API_ID, false);
+
+        InOrder inOrder = inOrder(eventService);
+        inOrder.verify(eventService).isApiPublishedToGateways(API_ID);
+        inOrder.verify(eventService).deleteApiEvents(API_ID);
+        inOrder
+            .verify(eventService)
+            .createApiEvent(any(ExecutionContext.class), anySet(), anyString(), eq(EventType.UNPUBLISH_API), eq(API_ID), anyMap());
     }
 
     @Test

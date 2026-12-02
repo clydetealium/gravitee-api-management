@@ -173,7 +173,8 @@ public class FilterValuesQueryServiceImpl implements FilterValuesQueryService {
 
     /**
      * Maps domain filter names to Elasticsearch field names.
-     * Mirrors the mapping in HTTPFieldResolver (ES module) to keep the repository API simple (String field name).
+     * Mirrors the mapping in HTTPFieldResolver and, for the message connectors, MessageFieldResolver (ES module) to keep
+     * the repository API simple (String field name).
      */
     private static String resolveEsFieldName(FilterSpec.Name filterName) {
         return switch (filterName) {
@@ -193,6 +194,7 @@ public class FilterValuesQueryServiceImpl implements FilterValuesQueryService {
             case GEO_IP_CITY -> "geoip.city_name";
             case GEO_IP_CONTINENT -> "geoip.continent_name";
             case CONSUMER_IP -> "remote-address";
+            case USER -> "user";
             case HTTP_USER_AGENT_OS_NAME -> "user_agent.os_name";
             case HTTP_USER_AGENT_DEVICE -> "user_agent.device.name";
             case LLM_PROXY_MODEL -> "additional-metrics.keyword_llm-proxy_model";

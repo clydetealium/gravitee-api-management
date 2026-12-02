@@ -17,6 +17,7 @@ package io.gravitee.gamma.rest.resources.observability.logs.dto;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.gravitee.gamma.rest.core.observability.logs.model.AuthzDecision;
+import io.gravitee.gamma.rest.core.observability.logs.model.GuardrailDecision;
 import io.gravitee.gamma.rest.core.observability.logs.model.LogEntry;
 import io.gravitee.gamma.rest.core.observability.logs.model.LogEntryWarning;
 import java.util.List;
@@ -60,12 +61,14 @@ public record LogEntryDto(
     String entrypointId,
     String host,
     String subscriptionId,
+    String user,
     String message,
     String errorKey,
     String errorComponentName,
     String errorComponentType,
     List<WarningDto> warnings,
     Map<String, Object> additionalMetrics,
+    Map<String, String> customMetrics,
     String mcpMethod,
     String apiProductId,
     String apiProductName,
@@ -76,12 +79,58 @@ public record LogEntryDto(
     String clientSoftwareVersion,
     String brokerId,
     Long connectionDurationMs,
-    AuthzDecisionDto authz
+    AuthzDecisionDto authz,
+    GuardrailDecisionDto guardrail
 ) {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record WarningDto(String componentType, String componentName, String key, String message) {
         public static WarningDto from(LogEntryWarning w) {
             return new WarningDto(w.componentType(), w.componentName(), w.key(), w.message());
+        }
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record GuardrailDecisionDto(
+        String eventId,
+        String guardrailId,
+        String revision,
+        String checkpoint,
+        String outcome,
+        String enforced,
+        String transformationType,
+        String verdict,
+        List<StepDto> steps,
+        List<FindingDto> findings,
+        Long durationNanos
+    ) {
+        public static GuardrailDecisionDto from(GuardrailDecision guardrail) {
+            return new GuardrailDecisionDto(
+                guardrail.eventId(),
+                guardrail.guardrailId(),
+                guardrail.revision(),
+                guardrail.checkpoint(),
+                guardrail.outcome(),
+                guardrail.enforced(),
+                guardrail.transformationType(),
+                guardrail.verdict(),
+                guardrail.steps() != null ? guardrail.steps().stream().map(StepDto::from).toList() : null,
+                guardrail.findings() != null ? guardrail.findings().stream().map(FindingDto::from).toList() : null,
+                guardrail.durationNanos()
+            );
+        }
+
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        public record StepDto(String guardrailPolicy, String verdict, String reason) {
+            public static StepDto from(GuardrailDecision.Step step) {
+                return new StepDto(step.guardrailPolicy(), step.verdict(), step.reason());
+            }
+        }
+
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        public record FindingDto(String guardrailPolicy, String rule, String location, String effect) {
+            public static FindingDto from(GuardrailDecision.Finding finding) {
+                return new FindingDto(finding.guardrailPolicy(), finding.rule(), finding.location(), finding.effect());
+            }
         }
     }
 
@@ -168,12 +217,14 @@ public record LogEntryDto(
             entry.entrypointId(),
             entry.host(),
             entry.subscriptionId(),
+            entry.user(),
             entry.message(),
             entry.errorKey(),
             entry.errorComponentName(),
             entry.errorComponentType(),
             entry.warnings() != null ? entry.warnings().stream().map(WarningDto::from).toList() : null,
             entry.additionalMetrics(),
+            entry.customMetrics(),
             entry.mcpMethod(),
             entry.apiProductId(),
             entry.apiProductName(),
@@ -184,7 +235,8 @@ public record LogEntryDto(
             entry.clientSoftwareVersion(),
             entry.brokerId(),
             entry.connectionDurationMs(),
-            entry.authz() != null ? AuthzDecisionDto.from(entry.authz()) : null
+            entry.authz() != null ? AuthzDecisionDto.from(entry.authz()) : null,
+            entry.guardrail() != null ? GuardrailDecisionDto.from(entry.guardrail()) : null
         );
     }
 }

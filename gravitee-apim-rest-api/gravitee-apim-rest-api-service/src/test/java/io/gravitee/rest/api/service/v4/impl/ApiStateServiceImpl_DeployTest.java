@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.*;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.gravitee.apim.core.deployment.service_provider.ApiDeploymentGate;
 import io.gravitee.common.event.EventManager;
 import io.gravitee.definition.jackson.datatype.GraviteeMapper;
 import io.gravitee.definition.model.DefinitionVersion;
@@ -167,9 +168,8 @@ public class ApiStateServiceImpl_DeployTest {
     @InjectMocks
     private SynchronizationService synchronizationService = Mockito.spy(new SynchronizationService(this.objectMapper));
 
-    private final io.gravitee.apim.core.cluster.domain_service.ValidateApiClusterBindingService validateApiClusterBindingService = mock(
-        io.gravitee.apim.core.cluster.domain_service.ValidateApiClusterBindingService.class
-    );
+    /** Every validator the context holds, behind the composite the service is given. */
+    private final ApiDeploymentGate deploymentValidator = mock(ApiDeploymentGate.class);
 
     private Api api;
     private Api updatedApi;
@@ -220,9 +220,9 @@ public class ApiStateServiceImpl_DeployTest {
             synchronizationService,
             eventManager,
             searchEngineService,
-            validateApiClusterBindingService
+            deploymentValidator
         );
-        reset(searchEngineService, validateApiClusterBindingService);
+        reset(searchEngineService, deploymentValidator);
         UserEntity admin = new UserEntity();
         admin.setId(USER_NAME);
 
@@ -287,12 +287,12 @@ public class ApiStateServiceImpl_DeployTest {
     }
 
     @Test
-    public void should_not_deploy_when_bound_virtual_cluster_is_not_deployed() throws TechnicalException {
+    public void should_not_deploy_when_a_validator_refuses_the_definition() throws TechnicalException {
         when(apiValidationService.canDeploy(GraviteeContext.getExecutionContext(), API_ID)).thenReturn(true);
         when(apiSearchService.findRepositoryApiById(any(), eq(API_ID))).thenReturn(api);
-        doThrow(new ApiNotDeployableException("bound virtual cluster is not deployed"))
-            .when(validateApiClusterBindingService)
-            .validateDeployable(eq(API_ID), any(), any(), any());
+        doThrow(new ApiNotDeployableException("Guardrail 'guardrail-1' is not deployed"))
+            .when(deploymentValidator)
+            .validateDeployable(argThat(deployed -> API_ID.equals(deployed.getId())));
 
         assertThrows(ApiNotDeployableException.class, () ->
             apiStateService.deploy(GraviteeContext.getExecutionContext(), API_ID, USER_NAME, new ApiDeploymentEntity())

@@ -16,6 +16,7 @@
 package io.gravitee.gamma.rest.resource.observability.logs;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -26,12 +27,15 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import io.gravitee.apim.core.observability.model.AdditionalMetricField;
 import io.gravitee.common.http.HttpStatusCode;
+import io.gravitee.gamma.rest.core.observability.filter.domain_service.EndUserDisplayDomainService;
 import io.gravitee.gamma.rest.core.observability.filter.domain_service.ObservabilityFilterValidator;
 import io.gravitee.gamma.rest.core.observability.filter.model.ApiType;
 import io.gravitee.gamma.rest.core.observability.filter.model.FilterCondition;
 import io.gravitee.gamma.rest.core.observability.logs.domain_service.AccessibleApiScopeDomainService;
 import io.gravitee.gamma.rest.core.observability.logs.model.AuthzDecision;
+import io.gravitee.gamma.rest.core.observability.logs.model.GuardrailDecision;
 import io.gravitee.gamma.rest.core.observability.logs.model.HttpPayload;
 import io.gravitee.gamma.rest.core.observability.logs.model.LogDetail;
 import io.gravitee.gamma.rest.core.observability.logs.model.LogEntry;
@@ -60,6 +64,7 @@ import jakarta.ws.rs.core.Response;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -151,6 +156,60 @@ class LogsResourceTest extends AbstractResourceTest {
         }
 
         @Test
+        void should_return_what_a_guardrail_decided_on_a_guardrail_decision_row() {
+            var entry = LogEntry.builder()
+                .apiId("api-1")
+                .apiName("Support assistant")
+                .requestId("req-1")
+                .timestamp(Instant.parse("2026-06-10T10:00:00Z"))
+                .guardrail(
+                    GuardrailDecision.builder()
+                        .eventId("evt-1")
+                        .guardrailId("guardrail-a")
+                        .revision("3")
+                        .checkpoint("response.llm-proxy")
+                        .outcome("TRANSFORM")
+                        .enforced("TRANSFORM")
+                        .transformationType("REDACT")
+                        .verdict("REDACT")
+                        .steps(List.of(new GuardrailDecision.Step("Redact PII", "REDACT", "1 passage")))
+                        .findings(List.of(new GuardrailDecision.Finding("Redact PII", "EMAIL", "$.messages[0].content", "TRANSFORM")))
+                        .durationNanos(4_200L)
+                        .build()
+                )
+                .build();
+            when(searchLogsUseCase.execute(any())).thenReturn(
+                new SearchObservabilityLogsUseCase.Output(new LogsPage(List.of(entry), 1), 1, 20)
+            );
+
+            Response response = rootTarget("search").request().post(Entity.entity(Map.of(), MediaType.APPLICATION_JSON_TYPE));
+
+            assertThat(response.getStatus()).isEqualTo(HttpStatusCode.OK_200);
+            JsonNode row = response.readEntity(JsonNode.class).get("data").get(0);
+            assertThat(row.get("apiName").asText()).isEqualTo("Support assistant");
+            assertThat(row.get("requestId").asText()).isEqualTo("req-1");
+            assertThat(row.has("authz")).isFalse();
+            JsonNode guardrail = row.get("guardrail");
+            assertThat(guardrail.get("eventId").asText()).isEqualTo("evt-1");
+            assertThat(guardrail.get("guardrailId").asText()).isEqualTo("guardrail-a");
+            assertThat(guardrail.get("revision").asText()).isEqualTo("3");
+            assertThat(guardrail.get("checkpoint").asText()).isEqualTo("response.llm-proxy");
+            assertThat(guardrail.get("outcome").asText()).isEqualTo("TRANSFORM");
+            assertThat(guardrail.get("enforced").asText()).isEqualTo("TRANSFORM");
+            assertThat(guardrail.get("transformationType").asText()).isEqualTo("REDACT");
+            assertThat(guardrail.get("verdict").asText()).isEqualTo("REDACT");
+            assertThat(guardrail.get("steps").get(0).get("guardrailPolicy").asText()).isEqualTo("Redact PII");
+            assertThat(guardrail.get("steps").get(0).get("verdict").asText()).isEqualTo("REDACT");
+            assertThat(guardrail.get("steps").get(0).get("reason").asText()).isEqualTo("1 passage");
+            assertThat(guardrail.has("reasons")).isFalse();
+            assertThat(guardrail.get("findings").get(0).get("guardrailPolicy").asText()).isEqualTo("Redact PII");
+            assertThat(guardrail.get("findings").get(0).get("rule").asText()).isEqualTo("EMAIL");
+            assertThat(guardrail.get("findings").get(0).get("location").asText()).isEqualTo("$.messages[0].content");
+            assertThat(guardrail.get("findings").get(0).get("effect").asText()).isEqualTo("TRANSFORM");
+            assertThat(guardrail.get("durationNanos").asLong()).isEqualTo(4_200L);
+        }
+
+        @Test
         void should_emit_the_trace_id_only_on_a_traced_request() {
             // NON_NULL keeps the key out of the payload entirely when tracing is off, so the UI reads its
             // absence as "no trace to open" rather than having to treat an empty string as a special case.
@@ -165,6 +224,31 @@ class LogsResourceTest extends AbstractResourceTest {
             JsonNode body = response.readEntity(JsonNode.class);
             assertThat(body.get("data").get(0).get("traceId").asText()).isEqualTo("4bf92f3577b34da6a3ce929d0e0e4736");
             assertThat(body.get("data").get(1).has("traceId")).isFalse();
+        }
+
+        @Test
+        void should_emit_the_custom_metrics_on_every_row_empty_when_the_request_carries_none() {
+            var inDocumentOrder = new LinkedHashMap<String, String>();
+            inDocumentOrder.put("zone", "eu-west");
+            inDocumentOrder.put("customer.tier", "gold");
+            inDocumentOrder.put("apple", "a");
+            var withCustom = LogEntry.builder().apiId("api-1").requestId("req-1").customMetrics(inDocumentOrder).build();
+            var withoutCustom = LogEntry.builder().apiId("api-1").requestId("req-2").build();
+            when(searchLogsUseCase.execute(any())).thenReturn(
+                new SearchObservabilityLogsUseCase.Output(new LogsPage(List.of(withCustom, withoutCustom), 2), 1, 20)
+            );
+
+            Response response = rootTarget("search").request().post(Entity.entity(Map.of(), MediaType.APPLICATION_JSON_TYPE));
+
+            JsonNode body = response.readEntity(JsonNode.class);
+            assertThat(body.get("data").get(0).get("customMetrics").get("customer.tier").asText()).isEqualTo("gold");
+            assertThat(body.get("data").get(0).get("customMetrics").fieldNames())
+                .toIterable()
+                .containsExactly("zone", "customer.tier", "apple");
+            assertThat(body.get("data").get(1).get("customMetrics").isObject()).isTrue();
+            assertThat(body.get("data").get(1).get("customMetrics")).isEmpty();
+            assertThat(body.get("data").get(1).get("additionalMetrics").isObject()).isTrue();
+            assertThat(body.get("data").get(1).get("additionalMetrics")).isEmpty();
         }
 
         @Test
@@ -342,8 +426,9 @@ class LogsResourceTest extends AbstractResourceTest {
             arguments(
                 "a malformed name",
                 List.of(Map.of("name", "additional-metrics.keyword_bad\"name", "operator", "EQ", "value", "x")),
-                "Filter 'additional-metrics.keyword_bad\"name' is not supported by this backend",
-                "observability.filter.unknown_name"
+                "Filter 'additional-metrics.keyword_bad\"name' is not a valid field name: " +
+                    AdditionalMetricField.ADDITIONAL_METRIC_NAME_RULE,
+                "observability.filter.invalid_name"
             ),
             arguments(
                 "a field indexed as text",
@@ -376,6 +461,24 @@ class LogsResourceTest extends AbstractResourceTest {
                 "observability.filter.unknown_enum_value"
             ),
             arguments(
+                "a blank custom name",
+                List.of(Map.of("name", "custom. ", "operator", "EQ", "value", "x")),
+                "Filter 'custom. ' is not a valid field name: " + AdditionalMetricField.CUSTOM_NAME_RULE,
+                "observability.filter.invalid_name"
+            ),
+            arguments(
+                "a name under no dynamic root",
+                List.of(Map.of("name", "CUSTOM.tier", "operator", "EQ", "value", "x")),
+                "Filter 'CUSTOM.tier' is not supported by this backend",
+                "observability.filter.unknown_name"
+            ),
+            arguments(
+                "a bound on a custom field",
+                List.of(Map.of("name", "custom.fraud-tier", "operator", "GTE", "value", "1")),
+                "Operator 'GTE' is not supported yet for filter 'custom.fraud-tier'",
+                "observability.filter.unsupported_operator"
+            ),
+            arguments(
                 "the decision search",
                 List.of(
                     Map.of("name", "RECORD_TYPE", "operator", "EQ", "value", "AUTHZ_DECISION"),
@@ -400,7 +503,8 @@ class LogsResourceTest extends AbstractResourceTest {
             logsDataPort,
             new ObservabilityFilterValidator(new SpiFilterRegistry(List.of())),
             new AccessibleApiScopeDomainService(),
-            new EntrypointScopeProviderAdapter()
+            new EntrypointScopeProviderAdapter(),
+            new EndUserDisplayDomainService(organizationId -> false)
         );
 
         @ParameterizedTest(name = "{0}")
@@ -416,6 +520,23 @@ class LogsResourceTest extends AbstractResourceTest {
             JsonNode body = response.readEntity(JsonNode.class);
             assertThat(body.get("message").asText()).startsWith(message);
             assertThat(body.get("technicalCode").asText()).isEqualTo(code);
+            verifyNoInteractions(logsDataPort);
+        }
+
+        /** The organization of these tests leaves {@code logging.user.displayed} off. */
+        @Test
+        void should_answer_400_to_an_end_user_condition_while_the_organization_does_not_display_it() {
+            when(searchLogsUseCase.execute(any())).thenAnswer(invocation -> realUseCase.execute(invocation.getArgument(0)));
+            var filters = List.of(Map.of("name", "USER", "operator", "EQ", "value", "alice"));
+
+            Response response = rootTarget("search")
+                .request()
+                .post(Entity.entity(Map.of("timeRange", TIME_RANGE, "filters", filters), MediaType.APPLICATION_JSON_TYPE));
+
+            assertThat(response.getStatus()).isEqualTo(HttpStatusCode.BAD_REQUEST_400);
+            assertThat(response.readEntity(JsonNode.class).get("technicalCode").asText()).isEqualTo(
+                "observability.filter.end_user_not_displayed"
+            );
             verifyNoInteractions(logsDataPort);
         }
 
@@ -440,6 +561,27 @@ class LogsResourceTest extends AbstractResourceTest {
             var captor = ArgumentCaptor.forClass(LogsSearchQuery.class);
             verify(logsDataPort).searchLogs(any(), any(), captor.capture());
             assertThat(captor.getValue().conditions()).extracting(FilterCondition::values).containsExactly(List.of(value));
+        }
+
+        @Test
+        void should_search_on_a_custom_key_no_row_carries_yet_with_its_custom_name() {
+            when(searchLogsUseCase.execute(any())).thenAnswer(invocation -> realUseCase.execute(invocation.getArgument(0)));
+            when(logsDataPort.loadAccessibleApis(any(), any())).thenReturn(
+                List.of(new AccessibleApi("api-1", "API 1", ApiType.HTTP_PROXY))
+            );
+            when(logsDataPort.searchLogs(any(), any(), any())).thenReturn(LogsPage.EMPTY);
+            var filters = List.of(Map.of("name", "custom.never-written", "operator", "IN", "value", List.of("gold", "silver")));
+
+            Response response = rootTarget("search")
+                .request()
+                .post(Entity.entity(Map.of("timeRange", TIME_RANGE, "filters", filters), MediaType.APPLICATION_JSON_TYPE));
+
+            assertThat(response.getStatus()).isEqualTo(HttpStatusCode.OK_200);
+            var captor = ArgumentCaptor.forClass(LogsSearchQuery.class);
+            verify(logsDataPort).searchLogs(any(), any(), captor.capture());
+            assertThat(captor.getValue().conditions())
+                .extracting(FilterCondition::name, FilterCondition::values)
+                .containsExactly(tuple("custom.never-written", List.of("gold", "silver")));
         }
 
         @Test
@@ -501,6 +643,27 @@ class LogsResourceTest extends AbstractResourceTest {
             assertThat(body.get("traceId").asText()).isEqualTo("4bf92f3577b34da6a3ce929d0e0e4736");
             assertThat(body.get("entrypointRequest").get("method").asText()).isEqualTo("GET");
             assertThat(body.get("entrypointResponse").get("body").asText()).isEqualTo("{\"id\":42}");
+        }
+
+        @Test
+        void should_emit_the_custom_metrics_of_the_detail_empty_when_the_request_carries_none() {
+            var withCustom = LogDetail.builder().requestId(REQUEST_ID).apiId(API_ID).customMetrics(Map.of("customer.tier", "gold")).build();
+            var withoutCustom = LogDetail.builder().requestId("req-456").apiId(API_ID).build();
+            when(getLogDetailUseCase.execute(any())).thenAnswer(invocation -> {
+                GetObservabilityLogDetailUseCase.Input input = invocation.getArgument(0);
+                return new GetObservabilityLogDetailUseCase.Output(
+                    Optional.of(REQUEST_ID.equals(input.requestId()) ? withCustom : withoutCustom)
+                );
+            });
+
+            JsonNode carried = rootTarget(REQUEST_ID).queryParam("apiId", API_ID).request().get().readEntity(JsonNode.class);
+            JsonNode empty = rootTarget("req-456").queryParam("apiId", API_ID).request().get().readEntity(JsonNode.class);
+
+            assertThat(carried.get("customMetrics").get("customer.tier").asText()).isEqualTo("gold");
+            assertThat(empty.get("customMetrics").isObject()).isTrue();
+            assertThat(empty.get("customMetrics")).isEmpty();
+            assertThat(empty.get("additionalMetrics").isObject()).isTrue();
+            assertThat(empty.get("additionalMetrics")).isEmpty();
         }
 
         @Test

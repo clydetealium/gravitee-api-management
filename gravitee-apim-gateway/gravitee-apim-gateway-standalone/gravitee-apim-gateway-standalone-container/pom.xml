@@ -69,6 +69,12 @@
         </dependency>
 
         <dependency>
+            <groupId>io.gravitee.apim.plugin</groupId>
+            <artifactId>gravitee-apim-plugin-secrets</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+
+        <dependency>
             <groupId>io.gravitee.plugin</groupId>
             <artifactId>gravitee-plugin-common-configurations</artifactId>
         </dependency>
@@ -92,7 +98,7 @@
         </dependency>
         <dependency>
             <groupId>io.gravitee.apim.gateway.handlers</groupId>
-            <artifactId>gravitee-apim-gateway-handlers-guardian</artifactId>
+            <artifactId>gravitee-apim-gateway-handlers-guardrail</artifactId>
             <version>${project.version}</version>
         </dependency>
         <dependency>
@@ -180,6 +186,16 @@
         <dependency>
             <groupId>io.gravitee.resource</groupId>
             <artifactId>gravitee-resource-oauth2-provider-api</artifactId>
+        </dependency>
+
+        <!-- Shared by the AI model resources and the plugins calling them, so they all see the same contract classes -->
+        <dependency>
+            <groupId>io.gravitee.resource</groupId>
+            <artifactId>gravitee-resource-ai-model-api</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.gravitee.inference.api</groupId>
+            <artifactId>gravitee-inference-api</artifactId>
         </dependency>
 
         <dependency>

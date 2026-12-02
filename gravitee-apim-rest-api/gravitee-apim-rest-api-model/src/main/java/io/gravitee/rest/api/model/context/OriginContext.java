@@ -34,12 +34,15 @@ public sealed interface OriginContext {
     }
 
     record Kubernetes(Origin origin, Kubernetes.Mode mode, String syncFrom) implements OriginContext {
-        public Kubernetes(Kubernetes.Mode mode) {
-            this(mode, Origin.KUBERNETES.name());
-        }
-
         public Kubernetes(Kubernetes.Mode mode, String syncFrom) {
             this(Origin.KUBERNETES, mode, syncFrom);
+        }
+
+        /**
+         * Whether the API is synced from Kubernetes. The stored value is free text: any other value, or none, means management.
+         */
+        public boolean syncsFromKubernetes() {
+            return Origin.KUBERNETES.name().equalsIgnoreCase(syncFrom);
         }
 
         public enum Mode {

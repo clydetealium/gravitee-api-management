@@ -65,6 +65,12 @@ public class AnalyticsElasticsearchRepository extends AbstractElasticsearchRepos
     private final String[] clusters;
     private static final String KEYWORD = "keyword";
 
+    /**
+     * Fields only the message documents carry: their values are read there. Those documents hold no API product, so a
+     * request scoped to one finds no value.
+     */
+    private static final Set<String> MESSAGE_ONLY_FIELDS = messageOnlyFields();
+
     private static final SearchResponseStatusOverTimeAdapter searchResponseStatusOverTimeAdapter =
         new SearchResponseStatusOverTimeAdapter();
 
@@ -75,6 +81,7 @@ public class AnalyticsElasticsearchRepository extends AbstractElasticsearchRepos
     private final HTTPTimeSeriesQueryAdapter httpTimeSeriesQueryAdapter = new HTTPTimeSeriesQueryAdapter();
     private final NativeTimeSeriesQueryAdapter nativeTimeSeriesQueryAdapter = new NativeTimeSeriesQueryAdapter();
     private final FilterAdapter messageFilterAdapter = new FilterAdapter(new MessageFieldResolver());
+
     private final MeasuresResponseAdapter measuresResponseAdapter = new MeasuresResponseAdapter();
     private final FacetsResponseAdapter facetsResponseAdapter = new FacetsResponseAdapter();
     private final TimeSeriesResponseAdapter timeSeriesResponseAdapter = new TimeSeriesResponseAdapter();
@@ -947,23 +954,31 @@ public class AnalyticsElasticsearchRepository extends AbstractElasticsearchRepos
         var deadline = TimeProvider.instantNow().plus(query.timeout());
         var index = this.indexNameGenerator.getWildcardIndexName(queryContext.placeholder(), Type.V4_METRICS, clusters);
 
-        var typesByField = withinDeadline(client.getFieldCapabilities(index, AdditionalMetricField.NAME_PREFIX + "*"), deadline);
-        if (typesByField.isEmpty()) {
+        var additionalTypes = withinDeadline(
+            client.getFieldCapabilities(index, AdditionalMetricField.Root.ADDITIONAL_METRICS.prefix() + "*"),
+            deadline
+        );
+        var customTypes = withinDeadline(client.getFieldCapabilities(index, AdditionalMetricField.Root.CUSTOM.prefix() + "*"), deadline);
+        if (additionalTypes.isEmpty() && customTypes.isEmpty()) {
             return new AdditionalMetricDiscoveryResult(List.of(), true);
         }
-        var candidates = AdditionalMetricDiscoveryAdapter.candidates(typesByField.get());
+        var typesByField = new HashMap<String, Set<String>>();
+        additionalTypes.ifPresent(typesByField::putAll);
+        customTypes.ifPresent(typesByField::putAll);
+        var candidates = AdditionalMetricDiscoveryAdapter.candidates(typesByField);
 
         var found = new ArrayList<AdditionalMetricLastSeen>();
-        var truncated = candidates.truncated();
-        var rawKeys = candidates.rawKeys();
-        for (int start = 0; start < rawKeys.size(); start += discoveryBatchSize) {
+        // A map whose keys could not be listed before the deadline leaves its keys out, and the time left for the probes.
+        var truncated = candidates.truncated() || additionalTypes.isEmpty() || customTypes.isEmpty();
+        var names = candidates.names();
+        for (int start = 0; start < names.size(); start += discoveryBatchSize) {
             // Elasticsearch gets a fifth less than the client waits, so its partial answer arrives before the client gives up.
             var searchBudget = remaining(deadline).multipliedBy(4).dividedBy(5);
             if (searchBudget.toMillis() < 1) {
                 truncated = true;
                 break;
             }
-            var batch = rawKeys.subList(start, Math.min(start + discoveryBatchSize, rawKeys.size()));
+            var batch = names.subList(start, Math.min(start + discoveryBatchSize, names.size()));
             var esQuery = AdditionalMetricDiscoveryAdapter.query(environmentId, query.from(), query.to(), batch, searchBudget);
             log.debug("Additional metric discovery query: {}", esQuery);
             var response = withinDeadline(client.search(index, null, esQuery), deadline);
@@ -989,6 +1004,11 @@ public class AnalyticsElasticsearchRepository extends AbstractElasticsearchRepos
         return call.map(Optional::of).timeout(remaining.toMillis(), TimeUnit.MILLISECONDS, Single.just(Optional.empty())).blockingGet();
     }
 
+    private static Set<String> messageOnlyFields() {
+        var resolver = new MessageFieldResolver();
+        return Set.of(resolver.fromFilter(Filter.Name.MESSAGE_CONNECTOR_ID), resolver.fromFilter(Filter.Name.MESSAGE_CONNECTOR_TYPE));
+    }
+
     private static Duration remaining(Instant deadline) {
         var remaining = Duration.between(TimeProvider.instantNow(), deadline);
         return remaining.isNegative() ? Duration.ZERO : remaining;
@@ -996,8 +1016,10 @@ public class AnalyticsElasticsearchRepository extends AbstractElasticsearchRepos
 
     @Override
     public FilterValuesResult searchFilterValues(QueryContext queryContext, FilterValuesQuery query) {
-        var index = this.indexNameGenerator.getWildcardIndexName(queryContext.placeholder(), Type.V4_METRICS, clusters);
-        var esQuery = filterValuesQueryAdapter.adapt(query);
+        var onMessages = MESSAGE_ONLY_FIELDS.contains(query.esFieldName());
+        var type = onMessages ? Type.V4_MESSAGE_METRICS : Type.V4_METRICS;
+        var index = this.indexNameGenerator.getWildcardIndexName(queryContext.placeholder(), type, clusters);
+        var esQuery = onMessages ? filterValuesQueryAdapter.adaptOnMessages(query) : filterValuesQueryAdapter.adapt(query);
 
         log.debug("Filter values query: {}", esQuery);
 

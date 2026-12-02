@@ -124,6 +124,7 @@ import io.gravitee.rest.api.model.RoleEntity;
 import io.gravitee.rest.api.model.SubscriptionEntity;
 import io.gravitee.rest.api.model.UserEntity;
 import io.gravitee.rest.api.model.Visibility;
+import io.gravitee.rest.api.model.alert.AlertReferenceType;
 import io.gravitee.rest.api.model.api.ApiDeploymentEntity;
 import io.gravitee.rest.api.model.context.OriginContext;
 import io.gravitee.rest.api.model.parameters.Key;
@@ -193,6 +194,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Mockito;
@@ -447,7 +449,7 @@ public class ApiServiceImplTest {
             synchronizationService,
             eventManager,
             searchEngineService,
-            mock(io.gravitee.apim.core.cluster.domain_service.ValidateApiClusterBindingService.class)
+            mock(io.gravitee.apim.core.deployment.service_provider.ApiDeploymentGate.class)
         );
         //        when(virtualHostService.sanitizeAndValidate(any(), any())).thenAnswer(invocation -> invocation.getArgument(1));
         reset(searchEngineService);
@@ -583,6 +585,7 @@ public class ApiServiceImplTest {
             argThat(indexableApi -> indexableApi instanceof GenericApiEntity && indexableApi.getId().equals(API_ID))
         );
         verify(removeApiFromApiProductsDomainService, times(1)).removeApiFromApiProducts(eq(API_ID), any(), any(), any());
+        verify(alertService, times(1)).deleteAll(AlertReferenceType.API, API_ID);
     }
 
     @Test
@@ -790,6 +793,22 @@ public class ApiServiceImplTest {
     }
 
     @Test
+    public void shouldDeleteAndWriteEventWhenSyncedFromKubernetesButPublishedToGateways() throws Exception {
+        api.setSyncFrom(Api.ORIGIN_KUBERNETES);
+        when(apiRepository.findById(API_ID)).thenReturn(Optional.of(api));
+        when(eventService.isApiPublishedToGateways(API_ID)).thenReturn(true);
+
+        apiService.delete(GraviteeContext.getExecutionContext(), API_ID, false);
+
+        InOrder inOrder = inOrder(eventService);
+        inOrder.verify(eventService).isApiPublishedToGateways(API_ID);
+        inOrder.verify(eventService).deleteApiEvents(API_ID);
+        inOrder
+            .verify(eventService)
+            .createApiEvent(any(ExecutionContext.class), anySet(), anyString(), eq(EventType.UNPUBLISH_API), eq(API_ID), anyMap());
+    }
+
+    @Test
     public void shouldDeleteWithoutWritingEventWhenSyncedFromKubernetes() throws Exception {
         api.setSyncFrom(Api.ORIGIN_KUBERNETES);
         when(apiRepository.findById(API_ID)).thenReturn(Optional.of(api));
@@ -890,6 +909,29 @@ public class ApiServiceImplTest {
     }
 
     @Test
+    public void shouldCreateFromImportWhenDefaultAlertsCannotBeCreated() throws TechnicalException {
+        ApiEntity apiEntity = fakeApiEntityV4();
+        ExecutionContext executionContext = GraviteeContext.getExecutionContext();
+        doReturn(Optional.empty()).when(apiRepository).findById(anyString());
+        doReturn(apiEntity.getPrimaryOwner())
+            .when(primaryOwnerService)
+            .getPrimaryOwner(executionContext, USER_NAME, apiEntity.getPrimaryOwner());
+        doReturn(emptySet()).when(groupService).findByEvent(GraviteeContext.getCurrentEnvironment(), GroupEvent.API_CREATE);
+        doReturn(new ApiEntity()).when(apiMetadataService).fetchMetadataForApi(any(), any());
+        doReturn(false).when(parameterService).findAsBoolean(executionContext, Key.API_REVIEW_ENABLED, ParameterReferenceType.ENVIRONMENT);
+        doThrow(new NullPointerException()).when(alertService).createDefaults(executionContext, AlertReferenceType.API, API_ID);
+
+        Api createdApi = new Api();
+        createdApi.setId(API_ID);
+        createdApi.setCreatedAt(new Date());
+        doReturn(createdApi).when(apiRepository).create(any());
+        var result = apiService.createWithImport(executionContext, apiEntity, USER_NAME);
+
+        assertThat(result).isNotNull();
+        verify(searchEngineService).index(eq(executionContext), any(), eq(false));
+    }
+
+    @Test
     public void shouldCreateFromImport() throws TechnicalException {
         ApiEntity apiEntity = fakeApiEntityV4();
         ExecutionContext executionContext = GraviteeContext.getExecutionContext();
@@ -910,6 +952,7 @@ public class ApiServiceImplTest {
         assertThat(result).isNotNull();
         assertThat(result.getId()).isNotEmpty();
 
+        verify(alertService).createDefaults(executionContext, AlertReferenceType.API, API_ID);
         verify(primaryOwnerService).getPrimaryOwner(executionContext, USER_NAME, apiEntity.getPrimaryOwner());
         verify(apiValidationService).validateAndSanitizeImportApiForCreation(executionContext, apiEntity, apiEntity.getPrimaryOwner());
 
@@ -1045,7 +1088,7 @@ public class ApiServiceImplTest {
         prepareUpdate();
         var internalFlow = Flow.builder()
             .name("internal")
-            .request(List.of(Step.builder().policy("guardian-policy").configuration("{\"guardianId\":\"guardian-id\"}").build()))
+            .request(List.of(Step.builder().policy("guardrail-run").configuration("{\"guardrailId\":\"guardrail-id\"}").build()))
             .build();
         io.gravitee.definition.model.v4.Api storedDefinition = new io.gravitee.definition.model.v4.Api();
         storedDefinition.setId(API_ID);

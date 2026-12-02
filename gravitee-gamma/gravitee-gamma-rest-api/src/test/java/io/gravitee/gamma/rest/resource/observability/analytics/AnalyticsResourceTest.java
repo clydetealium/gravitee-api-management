@@ -18,6 +18,7 @@ package io.gravitee.gamma.rest.resource.observability.analytics;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -33,8 +34,10 @@ import io.gravitee.apim.core.analytics_engine.model.MeasuresResponse;
 import io.gravitee.apim.core.analytics_engine.model.MetricMeasuresResponse;
 import io.gravitee.apim.core.analytics_engine.model.MetricName;
 import io.gravitee.apim.core.analytics_engine.model.MetricSpec;
+import io.gravitee.apim.core.observability.model.AdditionalMetricField;
 import io.gravitee.common.http.HttpStatusCode;
 import io.gravitee.definition.jackson.datatype.GraviteeMapper;
+import io.gravitee.gamma.rest.core.observability.analytics.model.DataKind;
 import io.gravitee.gamma.rest.core.observability.analytics.port.service_provider.ObservabilityAnalyticsDataPort;
 import io.gravitee.gamma.rest.core.observability.analytics.port.service_provider.ObservabilityAnalyticsDataPort.MeasuresQuery;
 import io.gravitee.gamma.rest.core.observability.analytics.use_case.AnalyticsRequestPipeline;
@@ -42,6 +45,7 @@ import io.gravitee.gamma.rest.core.observability.analytics.use_case.ComputeObser
 import io.gravitee.gamma.rest.core.observability.analytics.use_case.ComputeObservabilityMeasuresUseCase;
 import io.gravitee.gamma.rest.core.observability.analytics.use_case.ComputeObservabilityTimeSeriesUseCase;
 import io.gravitee.gamma.rest.core.observability.exception.InvalidObservabilityQueryException;
+import io.gravitee.gamma.rest.core.observability.filter.domain_service.EndUserDisplayDomainService;
 import io.gravitee.gamma.rest.core.observability.filter.domain_service.ObservabilityFilterValidator;
 import io.gravitee.gamma.rest.core.observability.filter.model.ApiType;
 import io.gravitee.gamma.rest.core.observability.logs.domain_service.AccessibleApiScopeDomainService;
@@ -222,6 +226,92 @@ class AnalyticsResourceTest extends AbstractResourceTest {
         }
     }
 
+    /** {@code custom.<name>} through Jersey and the real filter catalog; only the engine behind the data port is mocked. */
+    @Nested
+    class CustomMetrics {
+
+        private static final String FRAUD_TIER = "custom.fraud-tier";
+
+        @Test
+        void should_hand_a_custom_condition_and_facet_no_request_carries_yet_over_by_their_custom_names() {
+            var body = Map.of(
+                "timeRange",
+                TIME_RANGE,
+                "filters",
+                List.of(Map.of("name", "custom.never-written", "operator", "IN", "value", List.of("gold"))),
+                "by",
+                List.of(FRAUD_TIER),
+                "metrics",
+                List.of(Map.of("name", "HTTP_GATEWAY_RESPONSE_TIME", "measures", List.of("AVG")))
+            );
+
+            var response = post("facets", body);
+
+            assertThat(response.getStatus()).isEqualTo(HttpStatusCode.OK_200);
+            var captor = ArgumentCaptor.forClass(ObservabilityAnalyticsDataPort.FacetsQuery.class);
+            verify(analyticsDataPort).computeFacets(captor.capture());
+            assertThat(captor.getValue().facets()).containsExactly(FRAUD_TIER);
+            assertThat(captor.getValue().scope().filters()).anyMatch(condition -> "custom.never-written".equals(condition.name()));
+        }
+
+        @Test
+        void should_answer_400_naming_the_rule_a_custom_group_by_breaks() {
+            when(analyticsDataPort.computeFacets(any())).thenThrow(
+                InvalidObservabilityQueryException.invalidFacetName("custom.a..b", AdditionalMetricField.CUSTOM_NAME_RULE)
+            );
+
+            var response = post("facets", Map.of("timeRange", TIME_RANGE, "metrics", REQUEST_COUNT, "by", List.of("custom.a..b")));
+
+            assertThat(response.getStatus()).isEqualTo(HttpStatusCode.BAD_REQUEST_400);
+            var body = response.readEntity(JsonNode.class);
+            assertThat(body.get("technicalCode").asText()).isEqualTo("observability.query.invalid_name");
+            assertThat(body.get("message").asText()).isEqualTo(
+                "Facet 'custom.a..b' is not a valid field name: " + AdditionalMetricField.CUSTOM_NAME_RULE
+            );
+        }
+
+        @Test
+        void should_answer_400_naming_a_blank_custom_condition() {
+            var response = post(
+                "measures",
+                Map.of(
+                    "timeRange",
+                    TIME_RANGE,
+                    "metrics",
+                    REQUEST_COUNT,
+                    "filters",
+                    List.of(Map.of("name", "custom. ", "operator", "EQ", "value", "gold"))
+                )
+            );
+
+            assertThat(response.getStatus()).isEqualTo(HttpStatusCode.BAD_REQUEST_400);
+            var body = response.readEntity(JsonNode.class);
+            assertThat(body.get("technicalCode").asText()).isEqualTo("observability.filter.invalid_name");
+            assertThat(body.get("message").asText()).isEqualTo(
+                "Filter 'custom. ' is not a valid field name: " + AdditionalMetricField.CUSTOM_NAME_RULE
+            );
+        }
+
+        @Test
+        void should_answer_400_naming_a_custom_field_measured_as_a_metric() {
+            var notAMetric = InvalidObservabilityQueryException.notAMetric(FRAUD_TIER, "KEYWORD");
+            doThrow(notAMetric).when(analyticsDataPort).validate(any(MeasuresQuery.class));
+            when(analyticsDataPort.computeMeasures(any())).thenThrow(notAMetric);
+
+            var response = post(
+                "measures",
+                Map.of("timeRange", TIME_RANGE, "metrics", List.of(Map.of("name", FRAUD_TIER, "measures", List.of("COUNT"))))
+            );
+
+            assertThat(response.getStatus()).isEqualTo(HttpStatusCode.BAD_REQUEST_400);
+            var body = response.readEntity(JsonNode.class);
+            assertThat(body.get("technicalCode").asText()).isEqualTo("observability.query.not_a_metric");
+            assertThat(body.get("message").asText()).isEqualTo(
+                "'" + FRAUD_TIER + "' is not a metric: it holds KEYWORD values, not numbers"
+            );
+        }
+    }
+
     @Nested
     class FilterContract {
 
@@ -324,6 +414,28 @@ class AnalyticsResourceTest extends AbstractResourceTest {
             var response = post("measures", Map.of("timeRange", TIME_RANGE, "metrics", List.of(metric)));
 
             assertBadRequest(response, "observability.filter.invalid_arity");
+        }
+
+        /** The test organization leaves {@code logging.user.displayed} off. */
+        @Test
+        void should_answer_400_to_a_condition_on_the_end_user_while_the_organization_does_not_display_it() {
+            var response = post("measures", measures(List.of(filter("USER", "EQ", "alice"))));
+
+            assertBadRequest(response, "observability.filter.end_user_not_displayed");
+        }
+
+        @Test
+        void should_answer_400_to_a_breakdown_by_end_user_while_the_organization_does_not_display_it() {
+            var response = post("facets", Map.of("timeRange", TIME_RANGE, "metrics", REQUEST_COUNT, "by", List.of("USER")));
+
+            assertBadRequest(response, "observability.filter.end_user_not_displayed");
+        }
+
+        @Test
+        void should_answer_400_to_totals_scoped_by_end_user_while_the_organization_does_not_display_it() {
+            var response = post("measures", Map.of("timeRange", TIME_RANGE, "metrics", REQUEST_COUNT, "scopeBy", List.of("USER")));
+
+            assertBadRequest(response, "observability.filter.end_user_not_displayed");
         }
 
         private static Map<String, Object> measures(List<Map<String, Object>> filters) {
@@ -557,6 +669,36 @@ class AnalyticsResourceTest extends AbstractResourceTest {
         }
     }
 
+    @Nested
+    class ScopeBy {
+
+        @Test
+        void should_count_totals_scoped_by_a_field_identifying_callers_on_the_apis_whose_requests_the_caller_reads() {
+            when(analyticsDataPort.loadAccessibleApis(any(), any(), eq(DataKind.PER_REQUEST))).thenReturn(
+                List.of(new AccessibleApi("logged-api", "Logged API", ApiType.HTTP_PROXY))
+            );
+
+            var response = post("measures", Map.of("timeRange", TIME_RANGE, "metrics", REQUEST_COUNT, "scopeBy", List.of("CONSUMER_IP")));
+
+            assertThat(response.getStatus()).isEqualTo(HttpStatusCode.OK_200);
+            var captor = ArgumentCaptor.forClass(MeasuresQuery.class);
+            verify(analyticsDataPort).computeMeasures(captor.capture());
+            assertThat(captor.getValue().groups())
+                .singleElement()
+                .satisfies(group -> assertThat(group.apiIds()).containsExactly("logged-api"));
+        }
+
+        @Test
+        void should_answer_400_rather_than_500_when_scope_by_holds_a_null() {
+            var response = post(
+                "measures",
+                Map.of("timeRange", TIME_RANGE, "metrics", REQUEST_COUNT, "scopeBy", Arrays.asList("HTTP_STATUS", null))
+            );
+
+            assertBadRequest(response, "observability.query.null_entry");
+        }
+    }
+
     static Stream<Arguments> wellFormedRequests() {
         return Stream.of(
             arguments("measures", Map.of("timeRange", TIME_RANGE, "metrics", REQUEST_COUNT)),
@@ -591,7 +733,8 @@ class AnalyticsResourceTest extends AbstractResourceTest {
             return new AnalyticsRequestPipeline(
                 new ObservabilityFilterValidator(new SpiFilterRegistry()),
                 new AccessibleApiScopeDomainService(),
-                new EntrypointScopeProviderAdapter()
+                new EntrypointScopeProviderAdapter(),
+                new EndUserDisplayDomainService(organizationId -> false)
             );
         }
 

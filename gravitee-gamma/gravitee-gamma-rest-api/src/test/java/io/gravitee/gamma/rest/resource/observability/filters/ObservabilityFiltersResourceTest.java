@@ -23,6 +23,8 @@ import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import io.gravitee.common.http.HttpStatusCode;
+import io.gravitee.gamma.rest.core.observability.catalog.model.AdditionalMetricValueType;
+import io.gravitee.gamma.rest.core.observability.catalog.model.CatalogFlags;
 import io.gravitee.gamma.rest.core.observability.catalog.model.CatalogOrigin;
 import io.gravitee.gamma.rest.core.observability.filter.exception.ObservabilityFilterNotFoundException;
 import io.gravitee.gamma.rest.core.observability.filter.exception.UnsupportedObservabilityFilterException;
@@ -45,6 +47,7 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.client.Entity;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -128,6 +131,44 @@ class ObservabilityFiltersResourceTest extends AbstractResourceTest {
             assertThat(first.get("signals")).extracting(JsonNode::asText).containsExactlyInAnyOrder("LOGS", "ANALYTICS");
             assertThat(first.get("apiTypes")).extracting(JsonNode::asText).containsExactlyInAnyOrder("HTTP_PROXY", "LLM");
             assertThat(first.has("range")).isFalse();
+        }
+
+        @Test
+        void should_serve_a_custom_entry_with_its_wire_name_as_raw_key_the_custom_namespace_and_no_api_kind() {
+            FilterSpec spec = new FilterSpec(
+                "custom.fraud-tier",
+                "Fraud tier",
+                null,
+                FilterType.KEYWORD,
+                List.of(FilterOperator.EQ, FilterOperator.IN),
+                null,
+                null,
+                Set.of(Signal.LOGS, Signal.ANALYTICS),
+                Set.of(),
+                new CatalogFlags(
+                    CatalogOrigin.DISCOVERED,
+                    "custom.fraud-tier",
+                    AdditionalMetricValueType.KEYWORD,
+                    Instant.parse("2026-11-25T15:14:42Z"),
+                    true,
+                    "custom"
+                )
+            );
+            when(getFilterDefinitionsUseCase.execute(any())).thenReturn(
+                new GetObservabilityFilterDefinitionsUseCase.Output(List.of(spec), false)
+            );
+
+            JsonNode entry = rootTarget("definition").request().get().readEntity(JsonNode.class).get("data").get(0);
+
+            assertThat(entry.get("name").asText()).isEqualTo("custom.fraud-tier");
+            assertThat(entry.get("label").asText()).isEqualTo("Fraud tier");
+            assertThat(entry.get("type").asText()).isEqualTo("keyword");
+            assertThat(entry.get("rawKey").asText()).isEqualTo("custom.fraud-tier");
+            assertThat(entry.get("namespace").asText()).isEqualTo("custom");
+            assertThat(entry.get("origin").asText()).isEqualTo("DISCOVERED");
+            assertThat(entry.get("valueType").asText()).isEqualTo("KEYWORD");
+            assertThat(entry.get("lastSeen").asText()).isEqualTo("2026-11-25T15:14:42Z");
+            assertThat(entry.get("apiTypes")).isEmpty();
         }
 
         @Test
@@ -301,6 +342,23 @@ class ObservabilityFiltersResourceTest extends AbstractResourceTest {
         }
 
         @Test
+        void should_read_a_custom_name_from_the_query() {
+            when(getFilterValuesUseCase.execute(any())).thenReturn(
+                new GetObservabilityFilterValuesUseCase.Output(new FilterValuesPage(List.of(new FilterValue("gold", null)), 1L), 1, 10)
+            );
+
+            Response response = rootTarget("values").queryParam("name", "custom.fraud-tier").request().get();
+
+            assertThat(response.getStatus()).isEqualTo(HttpStatusCode.OK_200);
+            assertThat(response.readEntity(JsonNode.class).get("data").get(0).get("value").asText()).isEqualTo("gold");
+            ArgumentCaptor<GetObservabilityFilterValuesUseCase.Input> captor = ArgumentCaptor.forClass(
+                GetObservabilityFilterValuesUseCase.Input.class
+            );
+            Mockito.verify(getFilterValuesUseCase).execute(captor.capture());
+            assertThat(captor.getValue().filterName()).isEqualTo("custom.fraud-tier");
+        }
+
+        @Test
         void should_return_400_without_a_name() {
             Response response = rootTarget("values").request().get();
 
@@ -328,16 +386,14 @@ class ObservabilityFiltersResourceTest extends AbstractResourceTest {
         }
 
         @Test
-        void should_return_404_for_a_name_neither_listed_nor_well_formed() {
-            when(getFilterValuesUseCase.execute(any())).thenThrow(
-                new ObservabilityFilterNotFoundException("additional-metrics.unknown_count")
-            );
+        void should_return_404_for_a_name_neither_listed_nor_under_a_dynamic_root() {
+            when(getFilterValuesUseCase.execute(any())).thenThrow(new ObservabilityFilterNotFoundException("UNKNOWN_FILTER"));
 
-            Response response = rootTarget("values").queryParam("name", "additional-metrics.unknown_count").request().get();
+            Response response = rootTarget("values").queryParam("name", "UNKNOWN_FILTER").request().get();
 
             assertThat(response.getStatus()).isEqualTo(HttpStatusCode.NOT_FOUND_404);
             assertThat(response.readEntity(JsonNode.class).get("message").asText()).isEqualTo(
-                "Observability filter 'additional-metrics.unknown_count' not found"
+                "Observability filter 'UNKNOWN_FILTER' not found"
             );
         }
     }

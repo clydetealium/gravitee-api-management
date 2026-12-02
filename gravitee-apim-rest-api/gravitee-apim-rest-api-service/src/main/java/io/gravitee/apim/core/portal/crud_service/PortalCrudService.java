@@ -25,6 +25,8 @@ public interface PortalCrudService {
 
     Portal update(Portal portal);
 
+    Optional<Portal> updateName(PortalId portalId, String environmentId, String name);
+
     Optional<Portal> findByIdAndEnvironmentId(PortalId portalId, String environmentId);
 
     List<Portal> findByEnvironmentId(String environmentId);
@@ -32,6 +34,9 @@ public interface PortalCrudService {
     Optional<Portal> findDefaultByEnvironmentId(String environmentId);
 
     List<Portal> findByActiveThemeIdAndEnvironmentId(String activeThemeId, String environmentId);
+
+    /** @return the portals served at this access point */
+    List<Portal> findByAccessPointId(String accessPointId);
 
     void delete(PortalId portalId);
 }

@@ -33,7 +33,7 @@ jest.mock('react-router-dom', () => ({ ...jest.requireActual('react-router-dom')
 jest.mock('../../../shared/hooks/useEnvironmentPermissions');
 jest.mock('../hooks/useCredentials');
 jest.mock('../hooks/useCredentialMutations');
-jest.mock('../../../shared/notify', () => ({ notify: { success: jest.fn(), error: jest.fn() } }));
+jest.mock('../../../shared/notify', () => ({ notify: { success: jest.fn(), error: jest.fn(), warning: jest.fn() } }));
 
 const navigate = jest.fn();
 const update = jest.fn();
@@ -184,6 +184,50 @@ describe('EditCredentialPage', () => {
             payload: { name: 'Vault token', configuration: {}, references: { token: '/vault/secret/new:token' } },
         });
         expect(rotate).not.toHaveBeenCalled();
+    });
+
+    it('names the objects that kept the former settings of the credential', async () => {
+        given(REFERENCED);
+        update.mockResolvedValue({
+            ...REFERENCED,
+            consumerWarnings: [
+                { module: 'aim', type: 'llm-proxy', id: 'proxy-1', name: 'Support bot', message: 'You cannot update this LLM proxy.' },
+            ],
+        });
+        renderWithGraphene(<EditCredentialPage />);
+
+        await userEvent.clear(screen.getByLabelText(/Token/));
+        await userEvent.type(screen.getByLabelText(/Token/), '/vault/secret/new:token');
+        await save();
+
+        expect(notify.success).toHaveBeenCalledWith('Credential updated');
+        expect(notify.warning).toHaveBeenCalledWith(
+            'Support bot kept the former settings of the credential: You cannot update this LLM proxy.',
+            { duration: 10_000 },
+        );
+    });
+
+    it('still names the objects that kept the former settings when the secret cannot be replaced', async () => {
+        given(MANAGED);
+        update.mockResolvedValue({
+            ...MANAGED,
+            consumerWarnings: [
+                { module: 'aim', type: 'llm-proxy', id: 'proxy-1', name: 'Support bot', message: 'You cannot update this LLM proxy.' },
+            ],
+        });
+        rotate.mockRejectedValue(new Error('rotation failed'));
+        renderWithGraphene(<EditCredentialPage />);
+
+        await userEvent.clear(screen.getByLabelText(/Header name/));
+        await userEvent.type(screen.getByLabelText(/Header name/), 'authorization');
+        await userEvent.type(screen.getByLabelText(/Value/), 'new-key');
+        await save();
+
+        expect(notify.error).toHaveBeenCalledWith('The details were saved, but the secret could not be replaced.');
+        expect(notify.warning).toHaveBeenCalledWith(
+            'Support bot kept the former settings of the credential: You cannot update this LLM proxy.',
+            { duration: 10_000 },
+        );
     });
 
     it('sends nothing while a field is invalid', async () => {

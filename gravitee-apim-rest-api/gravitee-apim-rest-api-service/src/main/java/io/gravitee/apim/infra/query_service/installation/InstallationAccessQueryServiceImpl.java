@@ -23,6 +23,7 @@ import io.gravitee.apim.core.installation.domain_service.InstallationTypeDomainS
 import io.gravitee.apim.core.installation.model.InstallationType;
 import io.gravitee.apim.core.installation.model.RestrictedDomain;
 import io.gravitee.apim.core.installation.query_service.InstallationAccessQueryService;
+import io.gravitee.apim.core.portal.model.PortalHostTemplate;
 import io.gravitee.rest.api.model.EnvironmentEntity;
 import io.gravitee.rest.api.model.OrganizationEntity;
 import io.gravitee.rest.api.model.parameters.Key;
@@ -40,6 +41,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import lombok.CustomLog;
 import lombok.NonNull;
 import org.springframework.beans.factory.annotation.Value;
@@ -82,6 +84,11 @@ public class InstallationAccessQueryServiceImpl implements InstallationAccessQue
     @Value("${installation.api.proxyPath.gamma:${http.api.gamma.entrypoint:${http.api.entrypoint:/}gamma}}")
     private String gammaProxyPath;
 
+    @Value("${installation.standalone.portal.generatedHost:#{null}}")
+    private String portalGeneratedHost;
+
+    private PortalHostTemplate portalHostTemplate;
+
     private final Map<String, String> consoleUrls = new HashMap<>();
     private final Map<String, String> portalUrls = new HashMap<>();
     private final Map<String, String> gammaUrls = new HashMap<>();
@@ -116,7 +123,35 @@ public class InstallationAccessQueryServiceImpl implements InstallationAccessQue
             validateApiUrl(consoleApiUrl);
             validateApiUrl(portalApiUrl);
             validateApiUrl(gammaApiUrl);
+
+            portalHostTemplate = parsePortalHostTemplate();
         }
+    }
+
+    private PortalHostTemplate parsePortalHostTemplate() {
+        if (Strings.isNullOrEmpty(portalGeneratedHost) || portalGeneratedHost.isBlank()) {
+            return null;
+        }
+        try {
+            return PortalHostTemplate.parse(portalGeneratedHost);
+        } catch (IllegalArgumentException e) {
+            throw new InvalidInstallationUrlException("Installation 'portal' generatedHost is invalid: " + e.getMessage());
+        }
+    }
+
+    @Override
+    public List<String> getPortalInstanceUrls() {
+        return accessPointQueryService.getPortalInstanceAccessPoints().stream().map(this::buildHttpUrl).toList();
+    }
+
+    @Override
+    public List<String> getPortalInstanceUrls(final String environmentId) {
+        return accessPointQueryService.getPortalInstanceAccessPoints(environmentId).stream().map(this::buildHttpUrl).toList();
+    }
+
+    @Override
+    public Optional<PortalHostTemplate> getPortalHostTemplate() {
+        return Optional.ofNullable(portalHostTemplate);
     }
 
     private void validateApiUrl(String apiURL) {
@@ -328,16 +363,34 @@ public class InstallationAccessQueryServiceImpl implements InstallationAccessQue
         }
     }
 
-    @NonNull
-    private String getPortalUrlFromEnv(final String environmentId) {
-        String portalUrl = portalUrls.get(environmentId);
-        if (portalUrl == null || portalUrl.equals(DEFAULT_PORTAL_URL)) {
-            portalUrl = parameterService.find(
-                GraviteeContext.getExecutionContext(),
+    @Override
+    public String getPortalUrlOfAnyEnvironment(final String environmentId) {
+        if (installationTypeDomainService.isMultiTenant()) {
+            return getPortalUrl(environmentId);
+        }
+        return resolvePortalUrl(environmentId, () -> {
+            var storedUrl = parameterService.findAll(
                 Key.PORTAL_URL,
                 environmentId,
-                ParameterReferenceType.ENVIRONMENT
+                ParameterReferenceType.ENVIRONMENT,
+                GraviteeContext.getExecutionContext()
             );
+            return storedUrl == null || storedUrl.isEmpty() ? null : storedUrl.getFirst();
+        });
+    }
+
+    @NonNull
+    private String getPortalUrlFromEnv(final String environmentId) {
+        return resolvePortalUrl(environmentId, () ->
+            parameterService.find(GraviteeContext.getExecutionContext(), Key.PORTAL_URL, environmentId, ParameterReferenceType.ENVIRONMENT)
+        );
+    }
+
+    @NonNull
+    private String resolvePortalUrl(final String environmentId, final Supplier<String> storedUrl) {
+        String portalUrl = portalUrls.get(environmentId);
+        if (portalUrl == null || portalUrl.equals(DEFAULT_PORTAL_URL)) {
+            portalUrl = storedUrl.get();
             if (portalUrl == null) {
                 portalUrl = Key.PORTAL_URL.defaultValue();
             }

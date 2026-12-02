@@ -16,6 +16,7 @@
 package io.gravitee.apim.core.installation.query_service;
 
 import io.gravitee.apim.core.installation.model.RestrictedDomain;
+import io.gravitee.apim.core.portal.model.PortalHostTemplate;
 import jakarta.annotation.Nullable;
 import java.util.List;
 import java.util.Optional;
@@ -46,7 +47,22 @@ public interface InstallationAccessQueryService {
 
     String getPortalUrl(final String environmentId);
 
+    /**
+     * Unlike {@link #getPortalUrl(String)}, whose stored value is memoized for the request whatever the environment, this
+     * one can be called for several environments in the same request.
+     */
+    String getPortalUrlOfAnyEnvironment(final String environmentId);
+
     String getPortalAPIUrl(final String environmentId);
+
+    /** @return the base URL of every portal access point, which a portal app can call the Portal API from */
+    List<String> getPortalInstanceUrls();
+
+    /** @return the base URL of every portal access point of this environment */
+    List<String> getPortalInstanceUrls(final String environmentId);
+
+    /** @return the host template of generated portal URLs; empty when none is configured or on a multi-tenant installation */
+    Optional<PortalHostTemplate> getPortalHostTemplate();
 
     List<RestrictedDomain> getGatewayRestrictedDomains(final String environmentId);
 

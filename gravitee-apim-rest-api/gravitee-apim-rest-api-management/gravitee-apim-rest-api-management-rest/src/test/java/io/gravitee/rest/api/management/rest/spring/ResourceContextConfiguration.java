@@ -34,7 +34,6 @@ import inmemory.SharedPolicyGroupCrudServiceInMemory;
 import inmemory.SubscriptionFormQueryServiceInMemory;
 import inmemory.SubscriptionSearchQueryServiceInMemory;
 import inmemory.spring.InMemoryConfiguration;
-import io.gravitee.apim.core.access_point.query_service.AccessPointQueryService;
 import io.gravitee.apim.core.analytics_engine.domain_service.AnalyticsQueryContextLoader;
 import io.gravitee.apim.core.analytics_engine.domain_service.AnalyticsQueryContextLoaderResolver;
 import io.gravitee.apim.core.analytics_engine.domain_service.BucketNamesPostProcessor;
@@ -112,7 +111,6 @@ import io.gravitee.apim.core.group.crud_service.GroupCrudService;
 import io.gravitee.apim.core.group.domain_service.ValidateGroupCRDDomainService;
 import io.gravitee.apim.core.group.query_service.GroupQueryService;
 import io.gravitee.apim.core.group.use_case.ImportGroupCRDUseCase;
-import io.gravitee.apim.core.installation.domain_service.InstallationTypeDomainService;
 import io.gravitee.apim.core.installation.query_service.InstallationAccessQueryService;
 import io.gravitee.apim.core.invitation.crud_service.InvitationCrudService;
 import io.gravitee.apim.core.invitation.domain_service.AcceptInvitationDomainService;
@@ -236,6 +234,7 @@ import io.gravitee.rest.api.service.AuditService;
 import io.gravitee.rest.api.service.CategoryService;
 import io.gravitee.rest.api.service.ConfigService;
 import io.gravitee.rest.api.service.CustomUserFieldService;
+import io.gravitee.rest.api.service.DashboardService;
 import io.gravitee.rest.api.service.EnvironmentService;
 import io.gravitee.rest.api.service.FetcherService;
 import io.gravitee.rest.api.service.GroupService;
@@ -306,6 +305,11 @@ import org.springframework.mock.env.MockEnvironment;
 )
 @PropertySource("classpath:/io/gravitee/rest/api/management/rest/resource/jwt.properties")
 public class ResourceContextConfiguration {
+
+    @Bean
+    public DashboardService dashboardService() {
+        return mock(DashboardService.class);
+    }
 
     @Bean
     public ApiService apiService() {
@@ -777,16 +781,6 @@ public class ResourceContextConfiguration {
     @Bean
     public ResourceService resourceService() {
         return mock(ResourceService.class);
-    }
-
-    @Bean
-    public AccessPointQueryService accessPointQueryService() {
-        return mock(AccessPointQueryService.class);
-    }
-
-    @Bean
-    public InstallationTypeDomainService installationTypeService() {
-        return mock(InstallationTypeDomainService.class);
     }
 
     @Bean

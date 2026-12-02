@@ -28,9 +28,12 @@ import io.gravitee.apim.core.gateway.query_service.InstanceQueryService;
 import io.gravitee.apim.core.log.crud_service.AggregatedMessageLogCrudService;
 import io.gravitee.apim.core.log.crud_service.AuthzDecisionLogsCrudService;
 import io.gravitee.apim.core.log.crud_service.ConnectionLogsCrudService;
+import io.gravitee.apim.core.log.crud_service.GuardrailDecisionLogsCrudService;
 import io.gravitee.apim.core.log.model.AggregatedMessageLog;
 import io.gravitee.apim.core.log.model.AuthzDecisionLog;
 import io.gravitee.apim.core.log.model.AuthzDecisionLogFilters;
+import io.gravitee.apim.core.log.model.GuardrailDecisionLog;
+import io.gravitee.apim.core.log.model.GuardrailDecisionLogFilters;
 import io.gravitee.apim.core.log.model.SecurityTokenProjection;
 import io.gravitee.apim.core.plan.crud_service.PlanCrudService;
 import io.gravitee.apim.core.plan.model.Plan;
@@ -45,9 +48,11 @@ import io.gravitee.gamma.rest.core.observability.filter.model.FilterOperator;
 import io.gravitee.gamma.rest.core.observability.filter.model.FilterSpec;
 import io.gravitee.gamma.rest.core.observability.filter.model.RecordType;
 import io.gravitee.gamma.rest.core.observability.filter.model.StaticFilters;
+import io.gravitee.gamma.rest.core.observability.filter.port.service_provider.EndUserDisplayPort;
 import io.gravitee.gamma.rest.core.observability.logs.model.ApiReference;
 import io.gravitee.gamma.rest.core.observability.logs.model.AuthzDecision;
 import io.gravitee.gamma.rest.core.observability.logs.model.EntrypointScope;
+import io.gravitee.gamma.rest.core.observability.logs.model.GuardrailDecision;
 import io.gravitee.gamma.rest.core.observability.logs.model.HttpPayload;
 import io.gravitee.gamma.rest.core.observability.logs.model.LogDetail;
 import io.gravitee.gamma.rest.core.observability.logs.model.LogEntry;
@@ -122,6 +127,7 @@ public class ObservabilityLogsDataPortAdapter implements ObservabilityLogsDataPo
     private final AggregatedMessageLogCrudService aggregatedMessageLogCrudService;
     private final ConnectionLogsCrudService connectionLogsCrudService;
     private final AuthzDecisionLogsCrudService authzDecisionLogsCrudService;
+    private final GuardrailDecisionLogsCrudService guardrailDecisionLogsCrudService;
     private final AnalyticsQueryService analyticsQueryService;
     private final UserContextLoader userContextLoader;
     private final PlanCrudService planCrudService;
@@ -130,6 +136,7 @@ public class ObservabilityLogsDataPortAdapter implements ObservabilityLogsDataPo
     private final ApiProductQueryService apiProductQueryService;
     private final ApiCrudService apiCrudService;
     private final AdditionalMetricGrammarPort additionalMetricGrammar;
+    private final EndUserDisplayPort endUserDisplay;
 
     @Override
     public List<AccessibleApi> loadAccessibleApis(String organizationId, String environmentId) {
@@ -165,8 +172,12 @@ public class ObservabilityLogsDataPortAdapter implements ObservabilityLogsDataPo
         if (query.recordType() == RecordType.AUTHZ_DECISION) {
             return searchDecisionLogs(executionContext, query, pageable);
         }
+        if (query.recordType() == RecordType.GUARDRAIL_DECISION) {
+            return searchGuardrailDecisionLogs(executionContext, query, pageable);
+        }
 
         var searchFilters = buildSearchFilters(query);
+        var displaysEndUser = endUserDisplay.displaysEndUser(organizationId);
         var result = connectionLogsCrudService.searchApiConnectionLogs(
             executionContext,
             searchFilters,
@@ -178,7 +189,7 @@ public class ObservabilityLogsDataPortAdapter implements ObservabilityLogsDataPo
 
         var entries = rawEntries
             .stream()
-            .map(log -> mapToLogEntry(log, query.apisById()))
+            .map(log -> mapToLogEntry(log, query.apisById(), displaysEndUser))
             .toList();
         var enriched = enrichWithNames(executionContext, entries);
 
@@ -230,6 +241,7 @@ public class ObservabilityLogsDataPortAdapter implements ObservabilityLogsDataPo
                 .applicationId(metrics.getApplicationId())
                 .gateway(metrics.getGateway())
                 .remoteAddress(metrics.getRemoteAddress())
+                .user(endUserDisplay.displaysEndUser(organizationId) ? metrics.getUser() : null)
                 .requestContentLength(metrics.getRequestContentLength())
                 .responseContentLength(metrics.getResponseContentLength())
                 .gatewayLatency(metrics.getGatewayLatency())
@@ -240,7 +252,8 @@ public class ObservabilityLogsDataPortAdapter implements ObservabilityLogsDataPo
                 .errorComponentName(metrics.getErrorComponentName())
                 .errorComponentType(metrics.getErrorComponentType())
                 .warnings(mapWarnings(metrics.getWarnings()))
-                .additionalMetrics(metrics.getAdditionalMetrics() != null ? metrics.getAdditionalMetrics() : Map.of());
+                .additionalMetrics(metrics.getAdditionalMetrics())
+                .customMetrics(metrics.getCustomMetrics());
 
             var nativeMetrics = NativeMetrics.from(metrics.getAdditionalMetrics());
             builder
@@ -407,6 +420,7 @@ public class ObservabilityLogsDataPortAdapter implements ObservabilityLogsDataPo
         Set<String> errorKeys = new HashSet<>();
         String bodyText = null;
         Set<String> apiProductIds = new HashSet<>();
+        Set<String> users = new HashSet<>();
         Set<String> llmProxyModels = new HashSet<>();
         Set<String> llmProxyProviders = new HashSet<>();
         Set<String> mcpProxyTools = new HashSet<>();
@@ -448,6 +462,7 @@ public class ObservabilityLogsDataPortAdapter implements ObservabilityLogsDataPo
                     }
                 }
                 case "MCP_PROXY_METHOD" -> mcpMethods.addAll(values);
+                case "USER" -> users.addAll(values);
                 case "LLM_PROXY_MODEL" -> llmProxyModels.addAll(values);
                 case "LLM_PROXY_PROVIDER" -> llmProxyProviders.addAll(values);
                 case "MCP_PROXY_TOOL" -> mcpProxyTools.addAll(values);
@@ -502,6 +517,7 @@ public class ObservabilityLogsDataPortAdapter implements ObservabilityLogsDataPo
         builder.transactionIds(transactionIds);
         builder.errorKeys(errorKeys);
         builder.apiProductIds(apiProductIds);
+        builder.users(users);
         builder.llmProxyModels(llmProxyModels);
         builder.llmProxyProviders(llmProxyProviders);
         builder.mcpProxyTools(mcpProxyTools);
@@ -581,6 +597,72 @@ public class ObservabilityLogsDataPortAdapter implements ObservabilityLogsDataPo
         );
     }
 
+    private LogsPage searchGuardrailDecisionLogs(ExecutionContext executionContext, LogsSearchQuery query, PageableImpl pageable) {
+        var text = firstValueOf(query.conditions(), StaticFilters.GUARDRAIL_SEARCH.filterName());
+        var filters = GuardrailDecisionLogFilters.builder()
+            .apiIds(query.apiIds())
+            .from(query.from())
+            .to(query.to())
+            .guardrailIds(valuesOf(query.conditions(), StaticFilters.GUARDRAIL.filterName()))
+            .outcomes(valuesOf(query.conditions(), StaticFilters.GUARDRAIL_OUTCOME.filterName()))
+            .text(text)
+            .textApiIds(query.textApiIds() == null ? Set.of() : query.textApiIds())
+            .build();
+        var result = guardrailDecisionLogsCrudService.searchDecisionLogs(executionContext, filters, pageable);
+        var entries = result
+            .logs()
+            .stream()
+            .map(decision -> mapGuardrailDecisionToLogEntry(decision, query.apisById()))
+            .toList();
+        return new LogsPage(entries, result.total());
+    }
+
+    private LogEntry mapGuardrailDecisionToLogEntry(GuardrailDecisionLog decision, Map<String, ApiReference> apisById) {
+        var apiRef = apisById != null ? apisById.get(decision.apiId()) : null;
+        return LogEntry.builder()
+            .apiId(decision.apiId())
+            .apiName(apiRef != null ? apiRef.name() : null)
+            .apiType(apiRef != null ? apiRef.apiType() : null)
+            .timestamp(decision.timestamp() == null ? null : Instant.ofEpochMilli(decision.timestamp()))
+            .requestId(decision.requestId())
+            .guardrail(
+                GuardrailDecision.builder()
+                    .eventId(decision.eventId())
+                    .guardrailId(decision.guardrailId())
+                    .revision(decision.revision())
+                    .checkpoint(decision.checkpoint())
+                    .outcome(decision.outcome())
+                    .enforced(decision.enforced())
+                    .transformationType(decision.transformationType())
+                    .verdict(decision.verdict())
+                    .steps(stepsOf(decision.steps()))
+                    .findings(findingsOf(decision.findings()))
+                    .durationNanos(decision.durationNanos())
+                    .build()
+            )
+            .build();
+    }
+
+    private static List<GuardrailDecision.Step> stepsOf(List<GuardrailDecisionLog.Step> steps) {
+        if (steps == null) {
+            return List.of();
+        }
+        return steps
+            .stream()
+            .map(step -> new GuardrailDecision.Step(step.guardrailPolicy(), step.verdict(), step.reason()))
+            .toList();
+    }
+
+    private static List<GuardrailDecision.Finding> findingsOf(List<GuardrailDecisionLog.Finding> findings) {
+        if (findings == null) {
+            return List.of();
+        }
+        return findings
+            .stream()
+            .map(finding -> new GuardrailDecision.Finding(finding.guardrailPolicy(), finding.rule(), finding.location(), finding.effect()))
+            .toList();
+    }
+
     private static Set<String> valuesOf(List<FilterCondition> conditions, String filterName) {
         if (conditions == null) {
             return Set.of();
@@ -639,6 +721,7 @@ public class ObservabilityLogsDataPortAdapter implements ObservabilityLogsDataPo
                     .errorType(decision.errorType())
                     .build()
             )
+            .additionalMetrics(decision.additionalMetrics())
             .build();
     }
 
@@ -652,7 +735,7 @@ public class ObservabilityLogsDataPortAdapter implements ObservabilityLogsDataPo
             .toList();
     }
 
-    private LogEntry mapToLogEntry(BaseConnectionLog log, Map<String, ApiReference> apisById) {
+    private LogEntry mapToLogEntry(BaseConnectionLog log, Map<String, ApiReference> apisById, boolean displaysEndUser) {
         var apiRef = apisById != null ? apisById.get(log.getApiId()) : null;
         var nativeMetrics = NativeMetrics.from(log.getAdditionalMetrics());
         return LogEntry.builder()
@@ -676,12 +759,14 @@ public class ObservabilityLogsDataPortAdapter implements ObservabilityLogsDataPo
             .entrypointId(log.getEntrypointId())
             .host(log.getHost())
             .subscriptionId(log.getSubscriptionId())
+            .user(displaysEndUser ? log.getUser() : null)
             .message(log.getMessage())
             .errorKey(log.getErrorKey())
             .errorComponentName(log.getErrorComponentName())
             .errorComponentType(log.getErrorComponentType())
             .warnings(mapWarnings(log.getWarnings()))
-            .additionalMetrics(log.getAdditionalMetrics() != null ? log.getAdditionalMetrics() : Map.of())
+            .additionalMetrics(log.getAdditionalMetrics())
+            .customMetrics(log.getCustomMetrics())
             .mcpMethod(log.getMcpMethod())
             .apiProductId(log.getApiProductId())
             .connectionStatus(nativeMetrics.connectionStatus())

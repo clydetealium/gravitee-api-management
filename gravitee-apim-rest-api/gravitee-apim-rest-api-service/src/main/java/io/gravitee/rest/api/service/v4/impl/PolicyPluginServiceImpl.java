@@ -25,6 +25,7 @@ import io.gravitee.rest.api.model.v4.policy.ApiProtocolType;
 import io.gravitee.rest.api.model.v4.policy.FlowPhase;
 import io.gravitee.rest.api.model.v4.policy.PolicyPluginEntity;
 import io.gravitee.rest.api.service.JsonSchemaService;
+import io.gravitee.rest.api.service.exceptions.InvalidDataException;
 import io.gravitee.rest.api.service.exceptions.TechnicalManagementException;
 import io.gravitee.rest.api.service.impl.AbstractPluginService;
 import io.gravitee.rest.api.service.v4.PolicyPluginService;
@@ -104,7 +105,7 @@ public class PolicyPluginServiceImpl extends AbstractPluginService<PolicyPlugin<
         var mcpProxyFlowPhase = getFlowPhase(plugin, ApiProtocolType.MCP_PROXY);
         var llmProxyFlowPhase = getFlowPhase(plugin, ApiProtocolType.LLM_PROXY);
         var a2aProxyFlowPhase = getFlowPhase(plugin, ApiProtocolType.A2A_PROXY);
-        var guardianFlowPhase = getFlowPhase(plugin, ApiProtocolType.GUARDIAN);
+        var guardrailFlowPhase = getFlowPhase(plugin, ApiProtocolType.GUARDRAIL);
         if (httpProxyFlowPhase.isEmpty()) {
             httpProxyFlowPhase = getDeprecatedFlowPhase(plugin, "proxy");
         }
@@ -118,7 +119,7 @@ public class PolicyPluginServiceImpl extends AbstractPluginService<PolicyPlugin<
         entity.putFlowPhaseCompatibility(ApiProtocolType.MCP_PROXY, mcpProxyFlowPhase);
         entity.putFlowPhaseCompatibility(ApiProtocolType.LLM_PROXY, llmProxyFlowPhase);
         entity.putFlowPhaseCompatibility(ApiProtocolType.A2A_PROXY, a2aProxyFlowPhase);
-        entity.putFlowPhaseCompatibility(ApiProtocolType.GUARDIAN, guardianFlowPhase);
+        entity.putFlowPhaseCompatibility(ApiProtocolType.GUARDRAIL, guardrailFlowPhase);
         entity.setSupportsMessageCondition(supportsMessageCondition(plugin));
 
         return entity;
@@ -126,6 +127,9 @@ public class PolicyPluginServiceImpl extends AbstractPluginService<PolicyPlugin<
 
     @Override
     public String validatePolicyConfiguration(final String policyPluginId, final String configuration) {
+        if (policyPluginId == null || policyPluginId.isBlank()) {
+            throw new InvalidDataException("Policy plugin id is required.");
+        }
         // Ignore validation for internal policies
         if (INTERNAL_POLICIES_ID.contains(policyPluginId)) {
             return configuration;

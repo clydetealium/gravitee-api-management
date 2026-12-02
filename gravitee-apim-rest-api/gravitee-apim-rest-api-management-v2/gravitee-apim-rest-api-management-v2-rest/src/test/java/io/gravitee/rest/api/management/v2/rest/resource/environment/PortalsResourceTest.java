@@ -15,18 +15,23 @@
  */
 package io.gravitee.rest.api.management.v2.rest.resource.environment;
 
+import static io.gravitee.apim.core.portal.model.Portal.of;
+import static io.gravitee.common.http.HttpStatusCode.BAD_REQUEST_400;
 import static io.gravitee.common.http.HttpStatusCode.NOT_FOUND_404;
+import static io.gravitee.common.http.HttpStatusCode.NO_CONTENT_204;
 import static io.gravitee.common.http.HttpStatusCode.OK_200;
 import static io.gravitee.common.http.HttpStatusCode.TEMPORARY_REDIRECT_307;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 
 import fixtures.core.model.LicenseFixtures;
+import inmemory.AccessPointQueryServiceInMemory;
 import inmemory.PortalCrudServiceInMemory;
 import inmemory.PortalNavigationItemsCrudServiceInMemory;
 import inmemory.ThemeQueryServiceInMemory;
-import io.gravitee.apim.core.portal.model.Portal;
+import io.gravitee.apim.core.access_point.model.AccessPoint;
 import io.gravitee.apim.core.portal.model.PortalArea;
 import io.gravitee.apim.core.portal.model.PortalId;
 import io.gravitee.apim.core.portal.model.PortalNavigationStructure;
@@ -37,6 +42,8 @@ import io.gravitee.apim.core.portal_page.model.PortalNavigationItemId;
 import io.gravitee.apim.core.theme.model.Theme;
 import io.gravitee.apim.core.theme.model.ThemeType;
 import io.gravitee.node.api.license.LicenseManager;
+import io.gravitee.rest.api.management.v2.rest.model.Error;
+import io.gravitee.rest.api.management.v2.rest.model.Portal;
 import io.gravitee.rest.api.management.v2.rest.model.PortalQuota;
 import io.gravitee.rest.api.management.v2.rest.model.PortalsResponse;
 import io.gravitee.rest.api.management.v2.rest.model.PortalsStats;
@@ -46,15 +53,19 @@ import io.gravitee.rest.api.model.permissions.RolePermission;
 import io.gravitee.rest.api.model.permissions.RolePermissionAction;
 import io.gravitee.rest.api.service.common.GraviteeContext;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.client.Entity;
+import jakarta.ws.rs.core.Response;
 import java.net.URI;
 import java.util.Base64;
 import java.util.List;
 import java.util.UUID;
-import lombok.SneakyThrows;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class PortalsResourceTest extends AbstractResourceTest {
 
@@ -64,6 +75,9 @@ class PortalsResourceTest extends AbstractResourceTest {
 
     @Inject
     private PortalCrudServiceInMemory portalCrudService;
+
+    @Inject
+    private AccessPointQueryServiceInMemory accessPointQueryService;
 
     @Inject
     private PortalNavigationItemsCrudServiceInMemory portalNavigationItemsCrudService;
@@ -90,11 +104,19 @@ class PortalsResourceTest extends AbstractResourceTest {
         GraviteeContext.setCurrentEnvironment(ENVIRONMENT);
         GraviteeContext.setCurrentOrganization(ORGANIZATION);
 
+        var elsewherePortalId = PortalId.random();
         portalCrudService.initWith(
             List.of(
-                portal(PARTNERS_PORTAL_ID, ENVIRONMENT, "Partners", false, "https://partners.acme.io"),
-                portal(DEFAULT_PORTAL_ID, ENVIRONMENT, "Developer Portal", true, "https://portal.acme.io/next"),
-                portal(PortalId.random(), "other-env", "Elsewhere", false, "https://elsewhere.acme.io")
+                portal(PARTNERS_PORTAL_ID, ENVIRONMENT, "Partners", false),
+                portal(DEFAULT_PORTAL_ID, ENVIRONMENT, "Developer Portal", true),
+                portal(elsewherePortalId, "other-env", "Elsewhere", false)
+            )
+        );
+        accessPointQueryService.initWith(
+            List.of(
+                portalAccessPoint(PARTNERS_PORTAL_ID, ENVIRONMENT, "partners.acme.io"),
+                portalAccessPoint(DEFAULT_PORTAL_ID, ENVIRONMENT, "portal.acme.io"),
+                portalAccessPoint(elsewherePortalId, "other-env", "elsewhere.acme.io")
             )
         );
         portalNavigationItemsCrudService.initWith(
@@ -107,9 +129,21 @@ class PortalsResourceTest extends AbstractResourceTest {
         super.tearDown();
         GraviteeContext.cleanContext();
         portalCrudService.reset();
+        accessPointQueryService.reset();
         portalNavigationItemsCrudService.reset();
         themeQueryService.reset();
         when(licenseManager.getOrganizationLicenseOrPlatform(any())).thenReturn(LicenseFixtures.anEnterpriseLicense());
+    }
+
+    private void denyPortalPermission() {
+        when(
+            permissionService.hasPermission(
+                eq(GraviteeContext.getExecutionContext()),
+                eq(RolePermission.ENVIRONMENT_PORTAL),
+                eq(ENVIRONMENT),
+                any(RolePermissionAction[].class)
+            )
+        ).thenReturn(false);
     }
 
     @Nested
@@ -133,7 +167,7 @@ class PortalsResourceTest extends AbstractResourceTest {
 
             var partners = body.getData().get(1);
             assertThat(partners.getId()).isEqualTo(PARTNERS_PORTAL_ID.id());
-            assertThat(partners.getUrl()).isEqualTo("https://partners.acme.io");
+            assertThat(partners.getUrl()).isEqualTo("https://partners.acme.io/next");
             assertThat(partners.getDefault()).isFalse();
             assertThat(partners.getPublishedApisCount()).isEqualTo(2);
 
@@ -148,9 +182,7 @@ class PortalsResourceTest extends AbstractResourceTest {
 
             assertThat(response.getStatus()).isEqualTo(OK_200);
             var body = response.readEntity(PortalsResponse.class);
-            assertThat(body.getData())
-                .extracting(io.gravitee.rest.api.management.v2.rest.model.Portal::getName)
-                .containsExactly("Partners");
+            assertThat(body.getData()).extracting(Portal::getName).containsExactly("Partners");
             assertThat(body.getPagination().getTotalCount()).isEqualTo(1);
         }
 
@@ -160,9 +192,7 @@ class PortalsResourceTest extends AbstractResourceTest {
 
             assertThat(response.getStatus()).isEqualTo(OK_200);
             var body = response.readEntity(PortalsResponse.class);
-            assertThat(body.getData())
-                .extracting(io.gravitee.rest.api.management.v2.rest.model.Portal::getName)
-                .containsExactly("Partners");
+            assertThat(body.getData()).extracting(Portal::getName).containsExactly("Partners");
             assertThat(body.getPagination().getTotalCount()).isEqualTo(2);
             assertThat(body.getLinks()).isNotNull();
         }
@@ -184,6 +214,16 @@ class PortalsResourceTest extends AbstractResourceTest {
                 rootTarget().request().get()
             );
         }
+
+        @Test
+        void should_list_portals_without_the_portal_permission() {
+            denyPortalPermission();
+
+            var response = rootTarget().request().get();
+
+            assertThat(response.getStatus()).isEqualTo(OK_200);
+            assertThat(response.readEntity(PortalsResponse.class).getData()).hasSize(2);
+        }
     }
 
     @Nested
@@ -196,10 +236,10 @@ class PortalsResourceTest extends AbstractResourceTest {
             var response = rootTarget(PARTNERS_PORTAL_ID.toString()).request().get();
 
             assertThat(response.getStatus()).isEqualTo(OK_200);
-            var body = response.readEntity(io.gravitee.rest.api.management.v2.rest.model.Portal.class);
+            var body = response.readEntity(Portal.class);
             assertThat(body.getId()).isEqualTo(PARTNERS_PORTAL_ID.id());
             assertThat(body.getName()).isEqualTo("Partners");
-            assertThat(body.getUrl()).isEqualTo("https://partners.acme.io");
+            assertThat(body.getUrl()).isEqualTo("https://partners.acme.io/next");
             assertThat(body.getDefault()).isFalse();
             assertThat(body.getLogoUrl()).endsWith("/environments/" + ENVIRONMENT + "/portals/" + PARTNERS_PORTAL_ID + "/logo");
             assertThat(body.getPublishedApisCount()).isEqualTo(2);
@@ -242,6 +282,236 @@ class PortalsResourceTest extends AbstractResourceTest {
     }
 
     @Nested
+    class RenamePortal {
+
+        @Test
+        void should_rename_the_default_portal_and_return_the_new_name_on_read() {
+            try (
+                var response = patch(
+                    DEFAULT_PORTAL_ID,
+                    """
+                    {"name":"Developer Hub"}
+                    """
+                )
+            ) {
+                assertThat(response.getStatus()).isEqualTo(OK_200);
+                var renamed = response.readEntity(Portal.class);
+                assertThat(renamed.getId()).isEqualTo(DEFAULT_PORTAL_ID.id());
+                assertThat(renamed.getName()).isEqualTo("Developer Hub");
+                assertThat(renamed.getDefault()).isTrue();
+                assertThat(renamed.getUrl()).isEqualTo("https://portal.acme.io/next");
+            }
+
+            var detail = rootTarget(DEFAULT_PORTAL_ID.toString()).request().get(Portal.class);
+            assertThat(detail.getName()).isEqualTo("Developer Hub");
+            var list = rootTarget().queryParam("q", "developer hub").request().get(PortalsResponse.class);
+            assertThat(list.getData()).extracting(Portal::getName).containsExactly("Developer Hub");
+        }
+
+        @Test
+        void should_trim_the_name_and_allow_the_same_name_in_another_environment() {
+            try (
+                var response = patch(
+                    PARTNERS_PORTAL_ID,
+                    """
+                    {"name":"\\u00A0Elsewhere\\u200B"}
+                    """
+                )
+            ) {
+                assertThat(response.getStatus()).isEqualTo(OK_200);
+                var renamed = response.readEntity(Portal.class);
+                assertThat(renamed.getName()).isEqualTo("Elsewhere");
+                assertThat(renamed.getDefault()).isFalse();
+                assertThat(renamed.getUrl()).isEqualTo("https://partners.acme.io/next");
+                assertThat(renamed.getPublishedApisCount()).isEqualTo(2);
+            }
+        }
+
+        @ParameterizedTest
+        @CsvSource(delimiter = '|', value = { "{}|Partners", "{\"name\":\"Partners\"}|Partners", "{\"name\":\"PARTNERS\"}|PARTNERS" })
+        void should_allow_an_omitted_name_or_the_portals_own_name(String body, String expectedName) {
+            try (var response = patch(PARTNERS_PORTAL_ID, body)) {
+                assertThat(response.getStatus()).isEqualTo(OK_200);
+                var portal = response.readEntity(Portal.class);
+                assertThat(portal.getName()).isEqualTo(expectedName);
+            }
+        }
+
+        @ParameterizedTest
+        @ValueSource(
+            strings = {
+                "",
+                "null",
+                "[]",
+                "{\"name\":null}",
+                "{\"name\":\"\"}",
+                "{\"name\":\"   \"}",
+                "{\"name\":\"\\u00A0\\u200B\"}",
+                "{\"name\":7}",
+                "{\"url\":\"https://example.org\"}",
+                "{\"name\":\"Renamed\",\"url\":\"https://example.org\"}",
+            }
+        )
+        void should_reject_invalid_payloads(String body) {
+            try (var response = patch(PARTNERS_PORTAL_ID, body)) {
+                assertThat(response.getStatus()).isEqualTo(400);
+            }
+            var unchanged = portalCrudService.findByIdAndEnvironmentId(PARTNERS_PORTAL_ID, ENVIRONMENT).orElseThrow();
+            assertThat(unchanged.getName()).isEqualTo("Partners");
+        }
+
+        @ParameterizedTest
+        @CsvSource(
+            delimiter = '|',
+            value = {
+                "Developer Portal|DEVELOPER PORTAL",
+                "Developer Portal|' DEVELOPER PORTAL '",
+                "' Developer Portal '|DEVELOPER PORTAL",
+                "Developer Portal|'DEVELOPER PORTAL\u00A0'",
+                "'Developer Portal\u00A0'|DEVELOPER PORTAL",
+                "Developer Portal|'\u200BDEVELOPER PORTAL'",
+                "'\u200BDeveloper Portal'|DEVELOPER PORTAL",
+            }
+        )
+        void should_return_the_name_conflict_code_ignoring_case_and_surrounding_whitespace(String existingName, String requestedName) {
+            portalCrudService.updateName(DEFAULT_PORTAL_ID, ENVIRONMENT, existingName);
+            try (
+                var response = patch(
+                    PARTNERS_PORTAL_ID,
+                    """
+                    {"name":"%s"}
+                    """.formatted(requestedName)
+                )
+            ) {
+                assertThat(response.getStatus()).isEqualTo(409);
+                assertThat(response.readEntity(Error.class).getTechnicalCode()).isEqualTo("portal.name.exists");
+            }
+        }
+
+        @Test
+        void should_return_404_for_unknown_and_foreign_portals() {
+            var foreignId = portalCrudService.findByEnvironmentId("other-env").getFirst().getId();
+            for (var id : List.of(foreignId, PortalId.random())) {
+                try (
+                    var response = patch(
+                        id,
+                        """
+                        {"name":"New name"}
+                        """
+                    )
+                ) {
+                    assertThat(response.getStatus()).isEqualTo(NOT_FOUND_404);
+                }
+            }
+        }
+
+        @Test
+        void should_require_the_portal_update_permission() {
+            shouldReturn403(RolePermission.ENVIRONMENT_PORTAL, ENVIRONMENT, RolePermissionAction.UPDATE, () ->
+                patch(
+                    PARTNERS_PORTAL_ID,
+                    """
+                    {"name":"New name"}
+                    """
+                )
+            );
+            var unchanged = portalCrudService.findByIdAndEnvironmentId(PARTNERS_PORTAL_ID, ENVIRONMENT).orElseThrow();
+            assertThat(unchanged.getName()).isEqualTo("Partners");
+        }
+
+        @Test
+        void should_rename_a_portal_without_the_documentation_update_permission() {
+            when(
+                permissionService.hasPermission(
+                    GraviteeContext.getExecutionContext(),
+                    RolePermission.ENVIRONMENT_DOCUMENTATION,
+                    ENVIRONMENT,
+                    RolePermissionAction.UPDATE
+                )
+            ).thenReturn(false);
+
+            try (
+                var response = patch(
+                    PARTNERS_PORTAL_ID,
+                    """
+                    {"name":"New name"}
+                    """
+                )
+            ) {
+                assertThat(response.getStatus()).isEqualTo(OK_200);
+                assertThat(response.readEntity(Portal.class).getName()).isEqualTo("New name");
+            }
+        }
+
+        private Response patch(PortalId portalId, String body) {
+            return rootTarget(portalId.toString()).request().method("PATCH", Entity.json(body));
+        }
+    }
+
+    @Nested
+    class DeletePortal {
+
+        @Test
+        void should_delete_the_portal_and_its_listings() {
+            var theme = nextGenThemeWithLogo();
+            themeQueryService.initWith(List.of(theme));
+            var response = rootTarget(PARTNERS_PORTAL_ID.toString()).request().delete();
+
+            assertThat(response.getStatus()).isEqualTo(NO_CONTENT_204);
+            assertThat(portalCrudService.findByIdAndEnvironmentId(PARTNERS_PORTAL_ID, ENVIRONMENT)).isEmpty();
+            assertThat(portalCrudService.findByIdAndEnvironmentId(DEFAULT_PORTAL_ID, ENVIRONMENT)).isPresent();
+            assertThat(portalNavigationItemsCrudService.storage()).isEmpty();
+            var remaining = rootTarget().request().get().readEntity(PortalsResponse.class);
+            assertThat(remaining.getData()).extracting(Portal::getId).containsExactly(DEFAULT_PORTAL_ID.id());
+            var stats = rootTarget("_stats").request().get().readEntity(PortalsStats.class);
+            assertThat(stats.getQuota().getUsed()).isEqualTo(1);
+            assertThat(themeQueryService.storage()).containsExactly(theme);
+            assertThat(theme.isEnabled()).isTrue();
+        }
+
+        @Test
+        void should_refuse_the_default_portal_without_mutation() {
+            var portalsBefore = List.copyOf(portalCrudService.storage());
+            var itemsBefore = List.copyOf(portalNavigationItemsCrudService.storage());
+
+            var response = rootTarget(DEFAULT_PORTAL_ID.toString()).request().delete();
+
+            assertThat(response.getStatus()).isEqualTo(BAD_REQUEST_400);
+            assertThat(response.readEntity(Error.class).getTechnicalCode()).isEqualTo("portal.default.notDeletable");
+            assertThat(portalCrudService.storage()).containsExactlyElementsOf(portalsBefore);
+            assertThat(portalNavigationItemsCrudService.storage()).containsExactlyElementsOf(itemsBefore);
+        }
+
+        @Test
+        void should_return_404_without_mutation_for_unknown_or_foreign_portal() {
+            var portalsBefore = List.copyOf(portalCrudService.storage());
+            var itemsBefore = List.copyOf(portalNavigationItemsCrudService.storage());
+            var other = portalsBefore
+                .stream()
+                .filter(portal -> portal.getEnvironmentId().equals("other-env"))
+                .findFirst()
+                .orElseThrow();
+
+            assertThat(rootTarget(UUID.randomUUID().toString()).request().delete().getStatus()).isEqualTo(NOT_FOUND_404);
+            assertThat(rootTarget(other.getId().toString()).request().delete().getStatus()).isEqualTo(NOT_FOUND_404);
+            assertThat(portalCrudService.storage()).containsExactlyElementsOf(portalsBefore);
+            assertThat(portalNavigationItemsCrudService.storage()).containsExactlyElementsOf(itemsBefore);
+        }
+
+        @Test
+        void should_refuse_without_delete_permission_and_leave_data_untouched() {
+            var portalsBefore = List.copyOf(portalCrudService.storage());
+            var itemsBefore = List.copyOf(portalNavigationItemsCrudService.storage());
+
+            shouldReturn403(RolePermission.ENVIRONMENT_PORTAL, ENVIRONMENT, RolePermissionAction.DELETE, () ->
+                rootTarget(PARTNERS_PORTAL_ID.toString()).request().delete()
+            );
+            assertThat(portalCrudService.storage()).containsExactlyElementsOf(portalsBefore);
+            assertThat(portalNavigationItemsCrudService.storage()).containsExactlyElementsOf(itemsBefore);
+        }
+    }
+
+    @Nested
     class GetPortalsStats {
 
         @Test
@@ -277,6 +547,16 @@ class PortalsResourceTest extends AbstractResourceTest {
             shouldReturn403(RolePermission.ENVIRONMENT_DOCUMENTATION, ENVIRONMENT, RolePermissionAction.READ, () ->
                 rootTarget("_stats").request().get()
             );
+        }
+
+        @Test
+        void should_return_the_quota_without_the_portal_permission() {
+            denyPortalPermission();
+
+            var response = rootTarget("_stats").request().get();
+
+            assertThat(response.getStatus()).isEqualTo(OK_200);
+            assertThat(response.readEntity(PortalsStats.class).getQuota()).isEqualTo(new PortalQuota().used(2).limit(1));
         }
     }
 
@@ -367,17 +647,18 @@ class PortalsResourceTest extends AbstractResourceTest {
             .build();
     }
 
-    @SneakyThrows
-    private static Portal portal(PortalId id, String environmentId, String name, boolean defaultPortal, String url) {
-        return Portal.of(
-            id,
-            environmentId,
-            ORGANIZATION,
-            name,
-            PortalNavigationStructure.empty(),
-            null,
-            defaultPortal,
-            URI.create(url).toURL()
-        );
+    private static io.gravitee.apim.core.portal.model.Portal portal(PortalId id, String environmentId, String name, boolean defaultPortal) {
+        return of(id, environmentId, ORGANIZATION, name, PortalNavigationStructure.empty(), null, defaultPortal, "ap-" + id);
+    }
+
+    private static AccessPoint portalAccessPoint(PortalId portalId, String environmentId, String host) {
+        return AccessPoint.builder()
+            .id("ap-" + portalId)
+            .referenceType(AccessPoint.ReferenceType.ENVIRONMENT)
+            .referenceId(environmentId)
+            .target(AccessPoint.Target.PORTAL_INSTANCE)
+            .host(host)
+            .secured(true)
+            .build();
     }
 }

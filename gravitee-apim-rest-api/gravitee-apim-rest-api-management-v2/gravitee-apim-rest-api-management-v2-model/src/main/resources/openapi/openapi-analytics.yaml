@@ -85,6 +85,9 @@ paths:
             summary: Query available metrics for an API type
             description: |
                 Returns a list of available metrics for a specific API type, including their supported measures, facets, and filters.
+
+                `USER`, the end user a JWT or OAuth2 plan reports, is listed only while the organization setting
+                `logging.user.displayed` is on.
             tags:
                 - definition
             parameters:
@@ -135,6 +138,9 @@ paths:
             summary: Query available filters for a specific metric
             description: |
                 Returns a list of available filters that can be applied to a specific metric within an API type, including their operators and value constraints.
+
+                `USER`, the end user a JWT or OAuth2 plan reports, is listed only while the organization setting
+                `logging.user.displayed` is on.
             tags:
                 - definition
             parameters:
@@ -198,6 +204,9 @@ paths:
             summary: Query available facets for a specific metric
             description: |
                 Returns a list of available facets that can be used to group data for a specific metric within an API type, including their data types.
+
+                `USER`, the end user a JWT or OAuth2 plan reports, is listed only while the organization setting
+                `logging.user.displayed` is on.
             tags:
                 - definition
             parameters:
@@ -249,6 +258,9 @@ paths:
                 Use `signal` to narrow the catalog to the filters a given surface can actually honour — for
                 example `?signal=LOGS` on the logs table. Without it, the whole catalog is returned, which
                 includes filters no single query path supports end to end.
+
+                `USER`, the end user a JWT or OAuth2 plan reports, is listed only while the organization setting
+                `logging.user.displayed` is on.
 
                 No permission is required: the catalog holds no traffic data.
             tags:
@@ -310,7 +322,9 @@ paths:
                 Resolves stable filter value identifiers (for example API, APPLICATION, or PLAN ids) into display labels.
                 This endpoint is used when hydrating dashboard filters from the URL, where labels are intentionally not stored.
                 Only ids the caller's rows hold are labelled: an API whose aggregates the caller reads, or an APPLICATION,
-                PLAN or API_PRODUCT id found in the calls of those APIs. Other ids are left out of `labels`.
+                PLAN or API_PRODUCT id found in the calls of those APIs. Other ids are left out of `labels`. For `USER`,
+                only `__no_end_user__`, the key of the calls without an end user, is labelled ("No end user"): an end
+                user has no other name than the one the plan reported.
             tags:
                 - definition
             parameters:
@@ -357,12 +371,12 @@ paths:
                 Returns a paginated list of distinct values for a given filter within an optional time range.
                 - ENUM filters return their static enum values.
                 - KEYWORD filters return the distinct values found in the calls of the APIs whose aggregates the caller
-                  reads, or whose logs they read for a field identifying callers (`CONSUMER_IP`, `NATIVE_CLIENT_ID`,
-                  `AUTHZ_SUBJECT_ID`) or one the logs only show. Empty when they read none. Searching `API` by name
-                  offers the APIs the caller reads. Values are read from the request documents only:
-                  `MESSAGE_CONNECTOR_TYPE` and `MESSAGE_CONNECTOR_ID`, whose field is on message documents, return
-                  no values.
+                  reads, or whose logs they read for a field identifying callers (`CONSUMER_IP`, `USER`,
+                  `NATIVE_CLIENT_ID`, `AUTHZ_SUBJECT_ID`) or one the logs only show. Empty when they read none. Searching `API` by name
+                  offers the APIs the caller reads. `MESSAGE_CONNECTOR_TYPE` and `MESSAGE_CONNECTOR_ID` are read
+                  from the message documents.
                 - NUMBER and STRING filters are not supported and return 400.
+                - `NATIVE_TOPIC` and `NATIVE_OPERATION` hold no value pool to list and return 400.
                 - An additional metric field `additional-metrics.<rawKey>` (OBS-70 grammar) is accepted as well: a
                   `keyword_` field returns its distinct values like a KEYWORD filter, any other value type returns 400.
                   A key holding `/` cannot travel in this path segment.
@@ -414,9 +428,10 @@ paths:
                   in: query
                   required: false
                   description: |
-                    Optional search string (case-insensitive). For ENUM filters, matches enum labels by substring.
-                    For KEYWORD filters backed by analytics data (Elasticsearch), matches the stored keyword value exactly.
-                    For ID-based filters (API, APPLICATION, PLAN), matches display names by substring.
+                    Optional search string, case-insensitive. ENUM filters: values containing it. ID-based filters
+                    (`API`, `APPLICATION`, `PLAN`, `API_PRODUCT`): names containing it. Other KEYWORD filters and
+                    additional metric fields: stored values starting with it (`gol` finds `gold`, `old` does not).
+                    An exact value is still returned, possibly with longer ones. `CONSUMER_IP`: a full IP address only.
                   schema:
                       type: string
             responses:
@@ -454,7 +469,12 @@ paths:
                                             totalCount: 3
                 "400":
                     description: |
-                        The filter type does not support value listing (NUMBER or STRING filters).
+                        The filter does not support value listing (NUMBER or STRING filters, `NATIVE_TOPIC`,
+                        `NATIVE_OPERATION`, an additional metric field that is not a `keyword_` one), technical code
+                        `observability.filter.value_listing_not_supported`.
+
+                        `USER` while the organization setting `logging.user.displayed` is off, technical code
+                        `observability.filter.end_user_not_displayed`.
                     content:
                         application/json:
                             schema:
@@ -475,7 +495,7 @@ paths:
 
                 Only the APIs whose aggregates the caller reads are counted: `API_ANALYTICS[READ]` on the API, or every
                 API of the environment with `ENVIRONMENT_PLATFORM[READ]`. A query using a field identifying callers
-                (`CONSUMER_IP`, `NATIVE_CLIENT_ID`, `AUTHZ_SUBJECT_ID`) as filter or facet counts only the APIs where the
+                (`CONSUMER_IP`, `USER`, `NATIVE_CLIENT_ID`, `AUTHZ_SUBJECT_ID`) as filter or facet counts only the APIs where the
                 caller holds `API_LOG[READ]`. A caller who reads no API gets empty results, not 403.
 
             tags:
@@ -550,7 +570,11 @@ paths:
                                                   - name: "AVG"
                                                     value: 89.5
                 "400":
-                    description: Bad request - Invalid Measures Request.
+                    description: |
+                        Bad request - Invalid Measures Request.
+
+                        A condition or a per-metric condition naming `USER` while the organization setting `logging.user.displayed` is off is
+                        refused with technical code `observability.filter.end_user_not_displayed`.
                     content:
                         application/json:
                             schema:
@@ -575,7 +599,7 @@ paths:
 
                 Only the APIs whose aggregates the caller reads are counted: `API_ANALYTICS[READ]` on the API, or every
                 API of the environment with `ENVIRONMENT_PLATFORM[READ]`. A query using a field identifying callers
-                (`CONSUMER_IP`, `NATIVE_CLIENT_ID`, `AUTHZ_SUBJECT_ID`) as filter or facet counts only the APIs where the
+                (`CONSUMER_IP`, `USER`, `NATIVE_CLIENT_ID`, `AUTHZ_SUBJECT_ID`) as filter or facet counts only the APIs where the
                 caller holds `API_LOG[READ]`. A caller who reads no API gets empty results, not 403.
 
             tags:
@@ -737,7 +761,11 @@ paths:
                                                               - name: "COUNT"
                                                                 value: 364
                 "400":
-                    description: Bad request - Invalid Facets Request.
+                    description: |
+                        Bad request - Invalid Facets Request.
+
+                        A condition, a per-metric condition or a facet naming `USER` while the organization setting `logging.user.displayed` is off is
+                        refused with technical code `observability.filter.end_user_not_displayed`.
                     content:
                         application/json:
                             schema:
@@ -760,7 +788,7 @@ paths:
 
                 Only the APIs whose aggregates the caller reads are counted: `API_ANALYTICS[READ]` on the API, or every
                 API of the environment with `ENVIRONMENT_PLATFORM[READ]`. A query using a field identifying callers
-                (`CONSUMER_IP`, `NATIVE_CLIENT_ID`, `AUTHZ_SUBJECT_ID`) as filter or facet counts only the APIs where the
+                (`CONSUMER_IP`, `USER`, `NATIVE_CLIENT_ID`, `AUTHZ_SUBJECT_ID`) as filter or facet counts only the APIs where the
                 caller holds `API_LOG[READ]`. A caller who reads no API gets empty results, not 403.
 
             tags:
@@ -950,7 +978,11 @@ paths:
                                                               - name: "COUNT"
                                                                 value: 743
                 "400":
-                    description: Bad request - Invalid Time Series Request
+                    description: |
+                        Bad request - Invalid Time Series Request.
+
+                        A condition, a per-metric condition or a facet naming `USER` while the organization setting `logging.user.displayed` is off is
+                        refused with technical code `observability.filter.end_user_not_displayed`.
                     content:
                         application/json:
                             schema:
@@ -970,6 +1002,10 @@ paths:
             summary: List custom analytics dashboards
             description: |
                 Retrieves a paginated list of all custom analytics dashboards for the current environment.
+
+                While the organization setting `logging.user.displayed` is off, a `USER` condition saved earlier is
+                returned with its name and operator but without its `value`, which is the end-user identity; computing
+                that widget is refused with technical code `observability.filter.end_user_not_displayed`.
             tags:
                 - dashboards
             parameters:
@@ -1171,7 +1207,11 @@ paths:
                                 format: uri
                                 example: "/environments/{envId}/analytics/dashboards/d0152e36-ad24-4f74-a4df-443074d5a796"
                 "400":
-                    description: Bad request - Invalid dashboard definition.
+                    description: |
+                        Bad request - Invalid dashboard definition.
+
+                        A widget request naming `USER` while the organization setting `logging.user.displayed` is off
+                        is refused with technical code `observability.filter.end_user_not_displayed`.
                     content:
                         application/json:
                             schema:
@@ -1198,6 +1238,10 @@ paths:
             summary: Get a custom analytics dashboard
             description: |
                 Retrieves a custom analytics dashboard by its unique identifier.
+
+                While the organization setting `logging.user.displayed` is off, a `USER` condition saved earlier is
+                returned with its name and operator but without its `value`, which is the end-user identity; computing
+                that widget is refused with technical code `observability.filter.end_user_not_displayed`.
             tags:
                 - dashboards
             responses:
@@ -1248,7 +1292,16 @@ paths:
                             schema:
                                 $ref: "#/components/schemas/Dashboard"
                 "400":
-                    description: Bad request - The provided dashboard update payload is invalid.
+                    description: |
+                        Bad request - The provided dashboard update payload is invalid.
+
+                        A widget request naming `USER` while the organization setting `logging.user.displayed` is off
+                        is refused with technical code `observability.filter.end_user_not_displayed` and the message
+                        "Dashboard widgets name the end user (USER) while the organization setting
+                        'logging.user.displayed' is off: remove them or enable the setting". A dashboard saved with a
+                        `USER` condition before the setting was turned off is read with that condition's `value` set to
+                        `null`; sending it back as read is refused the same way, so it cannot be updated until the
+                        `USER` widget is removed or the setting enabled.
                     content:
                         application/json:
                             schema:
@@ -1424,7 +1477,12 @@ components:
                 - AUTHZ_SEARCHES
                 - AUTHZ_FAILURES
                 - AUTHZ_EVAL_DURATION
-            description: Available metric names for analytics queries
+            description: |
+                Available metric names for analytics queries. `HTTP_ERRORS` counts the requests answered with a
+                4xx or 5xx status; `EDGE_HEARTBEAT_COUNT` counts the heartbeats of the Edge agents, not their
+                detections. A facets query whose metrics are all `EDGE_*` reads the Edge documents; measures and
+                time series of an `EDGE_*` metric find none unless an `ENTRYPOINT` condition selects `edge`, which
+                the default entrypoint scope leaves out.
 
         FacetName:
             type: string
@@ -1447,6 +1505,7 @@ components:
                 - GEO_IP_CITY
                 - GEO_IP_CONTINENT
                 - CONSUMER_IP
+                - USER
                 - HTTP_USER_AGENT_OS_NAME
                 - HTTP_USER_AGENT_DEVICE
                 - MESSAGE_CONNECTOR_TYPE
@@ -1504,6 +1563,7 @@ components:
                 - GEO_IP_CITY
                 - GEO_IP_CONTINENT
                 - CONSUMER_IP
+                - USER
                 - HTTP_USER_AGENT_OS_NAME
                 - HTTP_USER_AGENT_DEVICE
                 - MESSAGE_CONNECTOR_TYPE
@@ -1575,6 +1635,7 @@ components:
                 - GEO_IP_CITY
                 - GEO_IP_CONTINENT
                 - CONSUMER_IP
+                - USER
                 - HTTP_USER_AGENT_OS_NAME
                 - HTTP_USER_AGENT_DEVICE
                 - MESSAGE_CONNECTOR_TYPE
@@ -1667,11 +1728,18 @@ components:
                     type: number
                     nullable: true
                     description: |
-                        The measure value. `COUNT` counts the requests carrying the metric's value (messages on a
-                        message metric) and `SUM` totals the value: the token or cost total on an LLM metric. `AVG`,
-                        `MIN`, `MAX` and the percentiles are computed over the documents carrying the value. On every
-                        metric, a window or bucket without any such document reads 0 for `COUNT`, `SUM` and
-                        `PERCENTAGE`, and `null` for the other measures.
+                        The measure value. `COUNT` counts the documents carrying the metric's value (requests, the
+                        events of an Edge, Native or AuthZ metric; on a message metric, the messages their increments
+                        add up to) and `SUM` totals the value: the token or cost total on an LLM metric. `AVG`, `MIN`,
+                        `MAX` and the percentiles are computed over the documents carrying the value. A window or bucket
+                        without any such document reads 0 for `COUNT`, `SUM` and `PERCENTAGE`, and `null` for the other
+                        measures, with four exceptions: a Native operation duration reads 0 over Native events without
+                        an operation sample; an HTTP or message facet ranked by `AVG`, `MIN`, `MAX` or a percentile, and
+                        any facet of an additional metric field, holds only the groups carrying the value; a facet or
+                        time-series group of `HTTP_ERRORS` or `EDGE_HEARTBEAT_COUNT` is computed over the requests the
+                        metric counts only, so a terms facet holds only their groups while a range facet such as
+                        `HTTP_STATUS_CODE_GROUP` still lists every range, at 0 when none of them falls in it; and an
+                        AuthZ facet or time-series group the metric never counted is left out.
                     example: 2984
             example:
                 name: "COUNT"
@@ -1687,13 +1755,12 @@ components:
                 - TOKENS
                 - CURRENCY
             description: |
-                Unit of measurement for metrics. Specifies the unit in which the metric values are expressed:
-                `TOKENS` on the token metrics, `CURRENCY` on the LLM cost metrics (a cost in the currency of the
-                model's price list, which the documents do not carry). A `COUNT` is a number of requests (messages
-                on a message metric) whatever the metric's unit: a measures, facets or time-series entry reading
-                `COUNT` only is served `NUMBER`, on a built-in and an additional metric alike; an entry mixing
-                `COUNT` with other measures keeps the metric's unit, which applies to its measures other than
-                `COUNT`.
+                Unit of measurement for metrics. Specifies the unit in which the metric values are expressed: `TOKENS`
+                on the token metrics, `CURRENCY` on the LLM cost metrics (a cost in the currency of the model's price
+                list, which the documents do not carry). A `COUNT` is a number of requests, messages, or events of an
+                Edge, Native or AuthZ metric, whatever the metric's unit: a measures, facets or time-series entry
+                reading `COUNT` only is served `NUMBER`, on a built-in and an additional metric alike; an entry mixing
+                `COUNT` with other measures keeps the metric's unit, which applies to its measures other than `COUNT`.
             example: "BYTES"
 
         ApiSpec:
@@ -2509,7 +2576,10 @@ components:
                     $ref: "#/components/schemas/Operator"
                 value:
                     type: string
-                    description: Filter value (string for EQ)
+                    nullable: true
+                    description: |
+                        Filter value (string for EQ). `null` only on a `USER` condition of a stored dashboard returned
+                        while the organization setting `logging.user.displayed` is off: the end-user identity is masked.
             example: { name: "API", operator: "EQ", value: "api-id" }
 
         NumberFilter:
@@ -2537,9 +2607,13 @@ components:
                     $ref: "#/components/schemas/Operator"
                 value:
                     type: array
+                    nullable: true
                     items:
                         type: string
-                    description: Filter value (array for IN operator)
+                    description: |
+                        Filter value (array for IN operator). `null` only on a `USER` condition of a stored dashboard
+                        returned while the organization setting `logging.user.displayed` is off: the end-user identities
+                        are masked.
             example: { name: "HTTP_STATUS_CODE_GROUP", operator: "IN", value: ["2xx", "3xx"] }
 
         MeasuresRequest:

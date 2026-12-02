@@ -16,6 +16,7 @@
 package io.gravitee.repository.management;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.gravitee.repository.management.model.Portal;
 import java.util.List;
@@ -88,51 +89,119 @@ public class PortalRepositoryTest extends AbstractManagementRepositoryTest {
     }
 
     @Test
-    public void should_read_not_default_and_placeholder_url_when_not_set() throws Exception {
+    public void should_read_not_default_and_no_access_point_when_not_set() throws Exception {
         Optional<Portal> portal = portalRepository.findById("portal1");
 
         assertThat(portal).hasValueSatisfying(found -> {
             assertThat(found.isDefaultPortal()).isFalse();
-            assertThat(found.getUrl()).isEqualTo(Portal.URL_PLACEHOLDER);
+            assertThat(found.getAccessPointId()).isNull();
         });
     }
 
     @Test
-    public void should_round_trip_default_portal_and_url_on_create() throws Exception {
+    public void should_round_trip_default_portal_and_access_point_on_create() throws Exception {
         Portal toCreate = Portal.builder()
             .id("default-portal")
             .environmentId("environment3")
             .organizationId("organization2")
             .name("Default Portal")
             .defaultPortal(true)
-            .url("https://portal.env3.example")
+            .accessPointId("access-point-env3")
             .build();
 
         portalRepository.create(toCreate);
 
         assertThat(portalRepository.findById("default-portal")).hasValueSatisfying(found -> {
             assertThat(found.isDefaultPortal()).isTrue();
-            assertThat(found.getUrl()).isEqualTo("https://portal.env3.example");
+            assertThat(found.getAccessPointId()).isEqualTo("access-point-env3");
         });
     }
 
     @Test
-    public void should_round_trip_default_portal_and_url_on_update() throws Exception {
+    public void should_round_trip_default_portal_and_access_point_on_update() throws Exception {
         Portal toUpdate = Portal.builder()
             .id("portal1")
             .environmentId("environment1")
             .organizationId("organization1")
             .name("Default Portal")
             .defaultPortal(true)
-            .url("https://portal.env1.example")
+            .accessPointId("access-point-env1")
             .build();
 
         portalRepository.update(toUpdate);
 
         assertThat(portalRepository.findById("portal1")).hasValueSatisfying(found -> {
             assertThat(found.isDefaultPortal()).isTrue();
-            assertThat(found.getUrl()).isEqualTo("https://portal.env1.example");
+            assertThat(found.getAccessPointId()).isEqualTo("access-point-env1");
         });
+    }
+
+    @Test
+    public void should_update_only_the_name_in_the_target_environment() throws Exception {
+        var original = portalRepository.findById("portal3").orElseThrow();
+
+        var updated = portalRepository.updateName("portal3", "environment2", "Renamed").orElseThrow();
+
+        assertThat(updated.getName()).isEqualTo("Renamed");
+        assertThat(updated).usingRecursiveComparison().ignoringFields("name").isEqualTo(original);
+        assertThat(portalRepository.findById("portal3")).hasValueSatisfying(found ->
+            assertThat(found).usingRecursiveComparison().isEqualTo(updated)
+        );
+    }
+
+    @Test
+    public void should_not_update_a_missing_portal_or_a_portal_in_another_environment() throws Exception {
+        var original = portalRepository.findById("portal3").orElseThrow();
+
+        assertThat(portalRepository.updateName("missing", "environment1", "Renamed")).isEmpty();
+        assertThat(portalRepository.updateName("portal3", "environment1", "Renamed")).isEmpty();
+        assertThat(portalRepository.findById("portal3")).hasValueSatisfying(found ->
+            assertThat(found).usingRecursiveComparison().isEqualTo(original)
+        );
+    }
+
+    @Test
+    public void should_read_created_from_console_from_fixture() throws Exception {
+        assertThat(portalRepository.findById("portal2")).hasValueSatisfying(found -> assertThat(found.isCreatedFromConsole()).isTrue());
+    }
+
+    @Test
+    public void should_read_not_created_from_console_when_not_set() throws Exception {
+        assertThat(portalRepository.findById("portal1")).hasValueSatisfying(found -> assertThat(found.isCreatedFromConsole()).isFalse());
+    }
+
+    @Test
+    public void should_round_trip_created_from_console_on_create() throws Exception {
+        Portal toCreate = Portal.builder()
+            .id("console-portal")
+            .environmentId("environment3")
+            .organizationId("organization2")
+            .name("Console Portal")
+            .createdFromConsole(true)
+            .accessPointId("console-portal-access-point")
+            .build();
+
+        portalRepository.create(toCreate);
+
+        assertThat(portalRepository.findById("console-portal")).hasValueSatisfying(found -> {
+            assertThat(found.isCreatedFromConsole()).isTrue();
+            assertThat(found.isDefaultPortal()).isFalse();
+        });
+    }
+
+    @Test
+    public void should_round_trip_created_from_console_on_update() throws Exception {
+        Portal toUpdate = Portal.builder()
+            .id("portal1")
+            .environmentId("environment1")
+            .organizationId("organization1")
+            .name("Default Portal")
+            .createdFromConsole(true)
+            .build();
+
+        portalRepository.update(toUpdate);
+
+        assertThat(portalRepository.findById("portal1")).hasValueSatisfying(found -> assertThat(found.isCreatedFromConsole()).isTrue());
     }
 
     @Test
@@ -142,8 +211,54 @@ public class PortalRepositoryTest extends AbstractManagementRepositoryTest {
         assertThat(portal).hasValueSatisfying(found -> {
             assertThat(found.getId()).isEqualTo("portal3");
             assertThat(found.isDefaultPortal()).isTrue();
-            assertThat(found.getUrl()).isEqualTo("https://portal.env2.example");
+            assertThat(found.getAccessPointId()).isEqualTo("shared-access-point");
         });
+    }
+
+    @Test
+    public void should_find_every_portal_referencing_an_access_point() throws Exception {
+        List<Portal> portals = portalRepository.findByAccessPointId("shared-access-point");
+
+        assertThat(portals).extracting(Portal::getId).containsExactlyInAnyOrder("portal3", "portal4");
+    }
+
+    @Test
+    public void should_find_no_portal_for_an_unreferenced_access_point() throws Exception {
+        assertThat(portalRepository.findByAccessPointId("unknown-access-point")).isEmpty();
+    }
+
+    @Test
+    public void should_reject_a_lookup_by_null_access_point_id() {
+        assertThatThrownBy(() -> portalRepository.findByAccessPointId(null))
+            .isInstanceOf(NullPointerException.class)
+            .hasMessage("Access point id must not be null");
+    }
+
+    @Test
+    public void should_replace_then_clear_the_access_point_id() throws Exception {
+        Portal portal = portalRepository.findById("portal3").orElseThrow();
+
+        portal.setAccessPointId("access-point-a");
+        portalRepository.update(portal);
+        assertThat(portalRepository.findById("portal3")).hasValueSatisfying(found ->
+            assertThat(found.getAccessPointId()).isEqualTo("access-point-a")
+        );
+        assertThat(portalRepository.findByAccessPointId("access-point-a")).extracting(Portal::getId).containsExactly("portal3");
+        assertThat(portalRepository.findByAccessPointId("shared-access-point")).extracting(Portal::getId).containsExactly("portal4");
+
+        portal.setAccessPointId("access-point-b");
+        portalRepository.update(portal);
+        assertThat(portalRepository.findById("portal3")).hasValueSatisfying(found ->
+            assertThat(found.getAccessPointId()).isEqualTo("access-point-b")
+        );
+        assertThat(portalRepository.findByAccessPointId("access-point-a")).isEmpty();
+        assertThat(portalRepository.findByAccessPointId("access-point-b")).extracting(Portal::getId).containsExactly("portal3");
+
+        portal.setAccessPointId(null);
+        portalRepository.update(portal);
+        assertThat(portalRepository.findById("portal3")).hasValueSatisfying(found -> assertThat(found.getAccessPointId()).isNull());
+        assertThat(portalRepository.findByAccessPointId("access-point-a")).isEmpty();
+        assertThat(portalRepository.findByAccessPointId("access-point-b")).isEmpty();
     }
 
     @Test
@@ -262,7 +377,7 @@ public class PortalRepositoryTest extends AbstractManagementRepositoryTest {
             .organizationId("organization2")
             .name(id)
             .defaultPortal(true)
-            .url("https://" + id + ".example")
+            .accessPointId("access-point-" + id)
             .build();
     }
 }

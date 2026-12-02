@@ -16,12 +16,15 @@
 package io.gravitee.gamma.rest.infra.adapter;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.gravitee.apim.core.analytics_engine.domain_service.AnalyticsQueryValidator;
 import io.gravitee.apim.core.analytics_engine.exception.InvalidQueryException;
 import io.gravitee.apim.core.analytics_engine.model.AdditionalMetricName;
 import io.gravitee.apim.core.analytics_engine.model.ApiSpec;
 import io.gravitee.apim.core.analytics_engine.model.FacetMetricMeasuresRequest;
+import io.gravitee.apim.core.analytics_engine.model.FacetName;
 import io.gravitee.apim.core.analytics_engine.model.FacetSpec;
 import io.gravitee.apim.core.analytics_engine.model.FacetsRequest;
 import io.gravitee.apim.core.analytics_engine.model.MetricSpec;
@@ -42,6 +45,7 @@ import io.gravitee.gamma.rest.core.observability.catalog.domain_service.MetricDe
 import io.gravitee.gamma.rest.core.observability.catalog.inmemory.InMemoryAdditionalMetricDefinitionRepository;
 import io.gravitee.gamma.rest.core.observability.catalog.inmemory.InMemoryCatalogPorts;
 import io.gravitee.gamma.rest.core.observability.catalog.model.CatalogOrigin;
+import io.gravitee.gamma.rest.core.observability.filter.domain_service.EndUserDisplayDomainService;
 import io.gravitee.gamma.rest.core.observability.filter.domain_service.ObservabilityFilterValidator;
 import io.gravitee.gamma.rest.core.observability.filter.exception.UnsupportedObservabilityFilterException;
 import io.gravitee.gamma.rest.core.observability.filter.model.ApiType;
@@ -84,7 +88,8 @@ class AnalyticsDefinitionPortAdapterTest extends AnalyticsDefinitionPortContract
         platform,
         platform,
         platform,
-        new AdditionalMetricCatalogDomainService(new MetricDefinitionKeyDomainService(new AdditionalMetricGrammarPortAdapter(), platform))
+        new AdditionalMetricCatalogDomainService(new MetricDefinitionKeyDomainService(new AdditionalMetricGrammarPortAdapter(), platform)),
+        new EndUserDisplayDomainService(organizationId -> false)
     );
 
     @Override
@@ -271,6 +276,66 @@ class AnalyticsDefinitionPortAdapterTest extends AnalyticsDefinitionPortContract
         assertThat(support.measures()).containsExactly("AVG", "SUM", "MIN", "MAX", "P50", "P90", "P95", "P99", "COUNT");
     }
 
+    /**
+     * The decision's list (OBS-171, "Contract answers to the OBS-175 outline"): every built-in of the HTTP request
+     * documents takes the environment's keyword facets, custom ones included, and the engine accepts each of them.
+     */
+    @Test
+    void should_add_the_dynamic_facets_to_exactly_the_built_ins_the_engine_groups_by_additional_metric_fields() {
+        var support = adapter.additionalMetricSupport();
+        var routing = AnalyticsEngineRouting.provider();
+        var fraudTier = (FacetName) FacetName.parse("custom.fraud-tier").orElseThrow();
+
+        assertThat(support.groupedByFields()).containsExactlyInAnyOrder(
+            "HTTP_REQUESTS",
+            "HTTP_ERRORS",
+            "HTTP_ERROR_RATE",
+            "HTTP_REQUEST_CONTENT_LENGTH",
+            "HTTP_RESPONSE_CONTENT_LENGTH",
+            "HTTP_ENDPOINT_RESPONSE_TIME",
+            "HTTP_GATEWAY_RESPONSE_TIME",
+            "HTTP_GATEWAY_LATENCY",
+            "LLM_PROMPT_TOKEN_SENT",
+            "LLM_PROMPT_TOKEN_RECEIVED",
+            "LLM_PROMPT_TOKEN_SENT_COST",
+            "LLM_PROMPT_TOKEN_RECEIVED_COST",
+            "LLM_PROMPT_TOTAL_TOKEN",
+            "LLM_PROMPT_TOKEN_TOTAL_COST",
+            "EDGE_DETECTION_COUNT",
+            "EDGE_TOKENS_IN",
+            "EDGE_TOKENS_OUT",
+            "EDGE_HEARTBEAT_COUNT"
+        );
+        assertThat(support.groupedByFields()).allSatisfy(metric ->
+            assertThatCode(() -> routing.resolve(groupedBy(MetricSpec.Name.valueOf(metric), fraudTier)))
+                .as(metric)
+                .doesNotThrowAnyException()
+        );
+        var notAdvertised = Arrays.stream(ApiSpec.Name.values())
+            .flatMap(kind -> catalog.getMetrics(kind).stream())
+            .map(MetricSpec::name)
+            .filter(metric -> !support.groupedByFields().contains(metric.name()))
+            .distinct()
+            .toList();
+        assertThat(notAdvertised).isNotEmpty().contains(MetricSpec.Name.MESSAGES);
+        assertThat(notAdvertised).allSatisfy(metric ->
+            assertThatThrownBy(() -> routing.resolve(groupedBy(metric, fraudTier)))
+                .as(metric.name())
+                .isInstanceOf(InvalidQueryException.class)
+        );
+    }
+
+    private static FacetsRequest groupedBy(MetricSpec.Name metric, FacetName facet) {
+        return new FacetsRequest(
+            new TimeRange(Instant.EPOCH, Instant.EPOCH.plusSeconds(60)),
+            List.of(),
+            List.of(new FacetMetricMeasuresRequest(metric, List.of(MetricSpec.Measure.COUNT), List.of())),
+            List.of(facet),
+            null,
+            List.of()
+        );
+    }
+
     /** A kind added to {@link ApiType} before the catalog knows it would be refused by the engine without a technical code. */
     @Test
     void should_find_every_api_kind_in_the_catalog() {
@@ -365,19 +430,51 @@ class AnalyticsDefinitionPortAdapterTest extends AnalyticsDefinitionPortContract
 
     @Test
     void should_leave_out_a_catalog_filter_the_analytics_endpoints_refuse() {
-        assertThat(catalog.getFilters(MetricSpec.Name.HTTP_REQUESTS))
+        assertThat(catalog.getFilters(MetricSpec.Name.MESSAGE_PAYLOAD_SIZE))
             .extracting(filter -> filter.name().name())
-            .contains("HTTP_PATH_MAPPING");
+            .contains("MESSAGE_CONNECTOR_ID");
+        assertThat(analyticsFilterNames()).doesNotContain("MESSAGE_CONNECTOR_ID");
 
-        var httpRequests = adapter
-            .metricsOf(ApiType.HTTP_PROXY)
+        var payloadSize = metricOf(ApiType.MESSAGE, "MESSAGE_PAYLOAD_SIZE");
+
+        assertThat(payloadSize.filters()).doesNotContain("MESSAGE_CONNECTOR_ID").contains("API");
+    }
+
+    @Test
+    void should_offer_the_path_mapping_as_a_filter_and_a_facet_under_the_gamma_label() {
+        for (var kind : List.of(ApiType.HTTP_PROXY, ApiType.LLM, ApiType.MCP, ApiType.A2A)) {
+            var httpRequests = metricOf(kind, "HTTP_REQUESTS");
+
+            assertThat(httpRequests.filters()).as("filters of HTTP_REQUESTS on %s", kind).contains("HTTP_PATH_MAPPING");
+            assertThat(httpRequests.facets())
+                .as("facets of HTTP_REQUESTS on %s", kind)
+                .filteredOn(dimension -> dimension.name().equals("HTTP_PATH_MAPPING"))
+                .extracting(DimensionDefinition::label)
+                .containsExactly("Path mapping");
+        }
+    }
+
+    /** Why the filter is not offered on AuthZ: no AuthZ metric of the catalog accepts it. */
+    @Test
+    void should_not_find_the_path_mapping_among_the_filters_of_any_authz_metric() {
+        var authzMetrics = adapter.metricsOf(ApiType.AUTHZ);
+
+        assertThat(authzMetrics).isNotEmpty();
+        assertThat(authzMetrics).allSatisfy(metric ->
+            assertThat(catalog.getFilters(MetricSpec.Name.valueOf(metric.name())))
+                .as("catalog filters of %s", metric.name())
+                .extracting(filter -> filter.name().name())
+                .doesNotContain("HTTP_PATH_MAPPING")
+        );
+    }
+
+    private MetricDefinition metricOf(ApiType kind, String name) {
+        return adapter
+            .metricsOf(kind)
             .stream()
-            .filter(metric -> metric.name().equals("HTTP_REQUESTS"))
+            .filter(metric -> metric.name().equals(name))
             .findFirst()
             .orElseThrow();
-
-        assertThat(httpRequests.filters()).doesNotContain("HTTP_PATH_MAPPING").contains("API", "HTTP_STATUS");
-        assertThat(httpRequests.facets()).extracting(DimensionDefinition::name).contains("HTTP_PATH_MAPPING");
     }
 
     /** Gamma checks a query's conditions against its own filter registry, not the engine catalog. */

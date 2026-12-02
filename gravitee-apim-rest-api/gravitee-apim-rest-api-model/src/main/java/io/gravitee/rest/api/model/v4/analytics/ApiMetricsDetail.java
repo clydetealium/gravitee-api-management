@@ -42,6 +42,7 @@ public class ApiMetricsDetail {
     long requestContentLength;
     long responseContentLength;
     String remoteAddress;
+    String user;
     long gatewayLatency;
     long gatewayResponseTime;
     long endpointResponseTime;
@@ -70,4 +71,9 @@ public class ApiMetricsDetail {
      */
     String securityToken;
     Map<String, Object> additionalMetrics;
+    /**
+     * Custom metrics of the request, as the assign-metrics policy writes them under {@code custom}: keyed by name,
+     * without the {@code custom.} prefix. Null when the document has no {@code custom} object.
+     */
+    Map<String, String> customMetrics;
 }

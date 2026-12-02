@@ -36,7 +36,7 @@ public interface FilterRegistry {
      * axes: kept specs are those whose {@link FilterSpec#signals()} intersects {@code signals}
      * <strong>and</strong> whose {@link FilterSpec#apiTypes()} intersects {@code apiTypes}. An axis
      * passed as {@code null} or empty is unconstrained. A spec with no {@code apiTypes} applies to every API kind:
-     * it is dropped only when {@code apiTypes} asks for {@code AUTHZ_DECISION} alone.
+     * it is dropped only when {@code apiTypes} asks for decision records alone.
      *
      * @param signals  The signal set to filter by; {@code null}/empty → any signal.
      * @param apiTypes The API-kind set to filter by; {@code null}/empty → any API kind.
@@ -45,8 +45,9 @@ public interface FilterRegistry {
 
     /**
      * The spec a condition on {@code name} is checked against: the catalog entry of that name, else, for a
-     * well-formed additional metric field name ({@code additional-metrics.<type>_<key>}, OBS-70), a validation
-     * spec (type, operators, signals, value type, no label) typed by the field's prefix: not a catalog entry.
+     * well-formed additional metric field name ({@code additional-metrics.<type>_<key>}, OBS-70, typed by its prefix)
+     * or custom field name ({@code custom.<name>}, OBS-171, a keyword), a validation spec (type, operators, signals,
+     * value type, no label): not a catalog entry.
      * Discovery is never consulted, so a field no request carries yet still has one.
      *
      * @return empty when the name is neither in the catalog nor well-formed
@@ -59,4 +60,10 @@ public interface FilterRegistry {
      * on its own key). False for any other name.
      */
     boolean identifiesCaller(String name);
+
+    /**
+     * The grammar rule {@code name} breaks when it starts with a dynamic root ({@code custom.},
+     * {@code additional-metrics.}) and is not well formed; empty otherwise, a name under no dynamic root included.
+     */
+    Optional<String> nameRefusal(String name);
 }

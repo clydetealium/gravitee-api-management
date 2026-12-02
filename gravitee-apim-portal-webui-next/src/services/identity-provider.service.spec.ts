@@ -17,8 +17,7 @@ import { HttpTestingController } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 
 import { IdentityProviderService } from './identity-provider.service';
-import { DataResponse } from '../entities/common/data-response';
-import { IdentityProvider } from '../entities/configuration/identity-provider';
+import { IdentityProvidersResponse } from '../entities/configuration/identity-providers-response';
 import { AppTestingModule, TESTING_BASE_URL } from '../testing/app-testing.module';
 
 describe('IdentityProviderService', () => {
@@ -43,7 +42,7 @@ describe('IdentityProviderService', () => {
   });
 
   it('should load identity provider by id', done => {
-    const response: DataResponse<IdentityProvider> = {
+    const response: IdentityProvidersResponse = {
       data: [{ id: 'google' }],
     };
     service.getPortalIdentityProviders().subscribe(() => done());

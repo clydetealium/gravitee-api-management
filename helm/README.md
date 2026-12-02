@@ -180,12 +180,16 @@ See [MongoDB replicaset](https://artifacthub.io/packages/helm/bitnami/mongodb) f
 | `es.security.username`       | Elasticsearch username                            | `example`                                                              |
 | `es.security.password`       | Elasticsearch password                            | `example`                                                              |
 | `es.security.apiKey`         | Elasticsearch API key, rendered when set whatever `es.security.enabled`, instead of username and password | `""`   |
-| `es.tls.enabled`             | Elasticsearch TLS enabled                         | false                                                                  |
-| `es.tls.keystore.type`       | Elasticsearch TLS keystore type (jks, pem or pfx) | `null`                                                                 |
-| `es.tls.keystore.path`       | Elasticsearch TLS keystore path (jks, pfx)        | `null`                                                                 |
-| `es.tls.keystore.password`   | Elasticsearch TLS keystore password (jks, pfx)    | `null`                                                                 |
-| `es.tls.keystore.certs`      | Elasticsearch TLS certs (only pems)               | `null`                                                                 |
-| `es.tls.keystore.keys`       | Elasticsearch TLS keys (only pems)                | `null`                                                                 |
+| `es.ssl.enabled`             | Elasticsearch SSL enabled                         | false                                                                  |
+| `es.ssl.keystore.type`       | Elasticsearch SSL keystore type (jks, pem or pfx) | `null`                                                                 |
+| `es.ssl.keystore.path`       | Elasticsearch SSL keystore path (jks, pfx)        | `null`                                                                 |
+| `es.ssl.keystore.password`   | Elasticsearch SSL keystore password (jks, pfx)    | `null`                                                                 |
+| `es.ssl.keystore.certs`      | Elasticsearch SSL certs (only pems)               | `null`                                                                 |
+| `es.ssl.keystore.keys`       | Elasticsearch SSL keys (only pems)                | `null`                                                                 |
+| `es.ssl.trustAll`            | Accept any Elasticsearch certificate, as APIM did before 4.14, rendered when set whatever `es.ssl.enabled` | `null` (certificates verified) |
+| `es.ssl.truststore.type`     | Type of the truststore that verifies the Elasticsearch certificate (jks, pkcs12 or pem); the JVM default one applies when unset | `null` |
+| `es.ssl.truststore.path`     | Path of the truststore                            | `null`                                                                 |
+| `es.ssl.truststore.password` | Password of the truststore (jks, pkcs12)          | `null`                                                                 |
 | `es.index`                   | Elasticsearch index                               | `gravitee`                                                             |
 | `es.endpoints`               | Elasticsearch endpoint array                      | `[http://graviteeio-apim-elasticsearch.default.svc.cluster.local:9200]` |
 | `es.pipeline.plugins.ingest` | Elasticsearch pipeline ingest plugins             | `geoip, user_agent`                                                    |
@@ -457,6 +461,33 @@ $ helm install --name my-release -f values.yaml gravitee
 ```
 
 > **Tip**: You can use the default [values.yaml](values.yaml)
+
+### Portal Next selection
+
+By default Portal Next serves the portal whose ID `/ui/bootstrap` returns, and
+`portal.portalId` is empty: it is omitted from `config-next.json`. Set it to serve
+a specific portal of the environment instead, for instance when the portal app is
+reached through an internal name:
+
+```yaml
+portal:
+  portalId: "e9c87445-920f-4a26-a36d-c6334a05ca37"
+```
+
+An explicit ID wins over the bootstrap's one. The same configuration file is
+served to every host of the deployment, so an explicit ID pins all of them to that
+portal: deployments serving several portals, each on its own host, leave it unset.
+An unknown ID, or the ID of a portal of another environment, opens the startup
+error page without falling back to another portal. The value must be a string; it
+is trimmed, and a blank one is omitted. The dot segments `.` and `..` are refused.
+It needs APIM 4.14 or later: earlier Portal Next images ignore it.
+
+Only Portal Next receives this value. `config-next.json` is mounted at
+`/usr/share/nginx/html/next/browser/assets/config.json`; Classic Portal keeps its
+separate `config.json`. An external volume named `config` supplied through
+`portal.extraVolumes` replaces the generated configuration: provide both keys
+yourself, with the desired `portalId` in `config-next.json`. Chart values are not
+merged into an external configuration.
 
 ## OpenShift
 

@@ -52,6 +52,7 @@ import io.gravitee.apim.core.api.domain_service.VerifyApiPathDomainService;
 import io.gravitee.apim.core.api.exception.InvalidPathsException;
 import io.gravitee.apim.core.api.exception.MaskedApiPropertyValueException;
 import io.gravitee.apim.core.api.model.Path;
+import io.gravitee.apim.core.event.model.DeploymentNumber;
 import io.gravitee.apim.core.flow.domain_service.XmlValidationPolicyChecker;
 import io.gravitee.apim.core.portal_page.domain_service.ApiDocumentationCleanupDomainService;
 import io.gravitee.apim.core.subscription_form.domain_service.RemoveApiFromSubscriptionFormDomainService;
@@ -120,7 +121,6 @@ import io.gravitee.rest.api.model.UserEntity;
 import io.gravitee.rest.api.model.WorkflowReferenceType;
 import io.gravitee.rest.api.model.WorkflowState;
 import io.gravitee.rest.api.model.alert.AlertReferenceType;
-import io.gravitee.rest.api.model.alert.AlertTriggerEntity;
 import io.gravitee.rest.api.model.api.ApiDeploymentEntity;
 import io.gravitee.rest.api.model.api.ApiEntity;
 import io.gravitee.rest.api.model.api.ApiEntrypointEntity;
@@ -1687,6 +1687,11 @@ public class ApiServiceImpl extends AbstractService implements ApiService {
             // Delete flows
             flowService.save(FlowReferenceType.API, apiId, null);
 
+            // A ConfigMap feeds the gateways of an API synced from Kubernetes (GKO-195), unless its latest event published it
+            // through the repository. Read before the events are deleted.
+            boolean unpublishFromGateways =
+                !Origin.KUBERNETES.name().equalsIgnoreCase(api.getSyncFrom()) || eventService.isApiPublishedToGateways(apiId);
+
             // Delete events
             eventService.deleteApiEvents(apiId);
 
@@ -1698,7 +1703,7 @@ public class ApiServiceImpl extends AbstractService implements ApiService {
                 properties.put(Event.EventProperties.USER.getValue(), getAuthenticatedUser().getUsername());
             }
 
-            if (!Origin.KUBERNETES.name().equalsIgnoreCase(api.getSyncFrom())) {
+            if (unpublishFromGateways) {
                 eventService.createApiEvent(
                     executionContext,
                     singleton(executionContext.getEnvironmentId()),
@@ -1725,8 +1730,7 @@ public class ApiServiceImpl extends AbstractService implements ApiService {
             genericNotificationConfigService.deleteReference(NotificationReferenceType.API, apiId);
             portalNotificationConfigService.deleteReference(NotificationReferenceType.API, apiId);
             // Delete alerts
-            final List<AlertTriggerEntity> alerts = alertService.findByReference(AlertReferenceType.API, apiId);
-            alerts.forEach(alert -> alertService.delete(alert.getId(), alert.getReferenceId()));
+            alertService.deleteAll(AlertReferenceType.API, apiId);
             // delete all reference on api quality rule
             apiQualityRuleRepository.deleteByApi(apiId);
             // Delete all api category order entries
@@ -1972,15 +1976,16 @@ public class ApiServiceImpl extends AbstractService implements ApiService {
                 .property(Event.EventProperties.API_ID.getValue(), apiId)
                 .build();
 
-            String lastDeployNumber = eventLatestRepository
+            DeploymentNumber lastDeployNumber = eventLatestRepository
                 .search(criteria, Event.EventProperties.API_ID, 0L, 1L)
                 .stream()
                 .findFirst()
-                .map(eventEntity -> eventEntity.getProperties().getOrDefault(Event.EventProperties.DEPLOYMENT_NUMBER.getValue(), "0"))
-                .orElse("0");
+                .map(eventEntity ->
+                    DeploymentNumber.of(eventEntity.getProperties().get(Event.EventProperties.DEPLOYMENT_NUMBER.getValue()))
+                )
+                .orElse(DeploymentNumber.NONE);
 
-            String newDeployNumber = Long.toString(Long.parseLong(lastDeployNumber) + 1);
-            properties.put(Event.EventProperties.DEPLOYMENT_NUMBER.getValue(), newDeployNumber);
+            properties.put(Event.EventProperties.DEPLOYMENT_NUMBER.getValue(), lastDeployNumber.next().asProperty());
 
             if (apiDeploymentEntity != null && StringUtils.isNotEmpty(apiDeploymentEntity.getDeploymentLabel())) {
                 properties.put(Event.EventProperties.DEPLOYMENT_LABEL.getValue(), apiDeploymentEntity.getDeploymentLabel());

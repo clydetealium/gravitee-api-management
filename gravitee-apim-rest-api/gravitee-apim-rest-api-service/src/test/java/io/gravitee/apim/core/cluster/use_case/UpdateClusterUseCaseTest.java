@@ -15,6 +15,13 @@
  */
 package io.gravitee.apim.core.cluster.use_case;
 
+import static fixtures.core.model.ClusterConfigurationFixtures.BOOTSTRAP_SERVERS;
+import static fixtures.core.model.ClusterConfigurationFixtures.KEYSTORE_PASSWORD;
+import static fixtures.core.model.ClusterConfigurationFixtures.NEW_SASL_PASSWORD;
+import static fixtures.core.model.ClusterConfigurationFixtures.SASL_PASSWORD;
+import static fixtures.core.model.ClusterConfigurationFixtures.TRUSTSTORE_PASSWORD;
+import static fixtures.core.model.ClusterConfigurationFixtures.aConfigurationWithCredentials;
+import static net.javacrumbs.jsonunit.assertj.JsonAssertions.assertThatJson;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.lenient;
@@ -27,6 +34,7 @@ import inmemory.AbstractUseCaseTest;
 import inmemory.ApiQueryServiceInMemory;
 import inmemory.ClusterCrudServiceInMemory;
 import inmemory.ClusterQueryServiceInMemory;
+import inmemory.CredentialCrudServiceInMemory;
 import inmemory.EventCrudInMemory;
 import inmemory.EventLatestCrudInMemory;
 import inmemory.EventLatestQueryServiceInMemory;
@@ -46,6 +54,9 @@ import io.gravitee.apim.core.cluster.model.ClusterAuditEvent;
 import io.gravitee.apim.core.cluster.model.ClusterLifecycleState;
 import io.gravitee.apim.core.cluster.model.UpdateCluster;
 import io.gravitee.apim.core.permission.domain_service.PermissionDomainService;
+import io.gravitee.apim.core.secret.domain_service.SecretReferencePermissionDomainService;
+import io.gravitee.apim.core.secret.exception.SecretReferenceNotAllowedException;
+import io.gravitee.apim.infra.credential.SpelSecretExpressionParser;
 import io.gravitee.apim.infra.json.JsonSchemaCheckerImpl;
 import io.gravitee.apim.infra.json.jackson.JacksonJsonDiffProcessor;
 import io.gravitee.definition.model.cluster.ClusterType;
@@ -103,6 +114,12 @@ class UpdateClusterUseCaseTest extends AbstractUseCaseTest {
                 new ClusterBoundApisQueryService(apiQueryService, objectMapper),
                 new DeployedClustersDomainService(new EventLatestQueryServiceInMemory(), objectMapper),
                 objectMapper
+            ),
+            new SecretReferencePermissionDomainService(
+                new SpelSecretExpressionParser(),
+                permissionDomainService,
+                new CredentialCrudServiceInMemory(),
+                objectMapper
             )
         );
         clusterQueryService.reset();
@@ -149,6 +166,21 @@ class UpdateClusterUseCaseTest extends AbstractUseCaseTest {
         expected.setUpdatedAt(INSTANT_NOW);
 
         assertThat(updatedCluster.cluster()).usingRecursiveComparison().isEqualTo(expected);
+    }
+
+    @Test
+    void should_refuse_a_configuration_adding_a_store_secret_reference_without_the_secret_read_permission() {
+        Object configuration = Map.of(
+            "bootstrapServers",
+            "localhost:9092",
+            "security",
+            Map.of("protocol", "SASL_SSL", "password", "{#secrets.get('/gravitee/kafka-password:value?envId=" + ENV_ID + "')}")
+        );
+        var toUpdate = UpdateCluster.builder().configuration(configuration).build();
+
+        assertThatThrownBy(() ->
+            updateClusterUseCase.execute(new UpdateClusterUseCase.Input(GENERATED_UUID, toUpdate, AUDIT_INFO))
+        ).isInstanceOf(SecretReferenceNotAllowedException.class);
     }
 
     @Test
@@ -383,7 +415,7 @@ class UpdateClusterUseCaseTest extends AbstractUseCaseTest {
         // Then
         assertThat(output.cluster().getConfiguration()).isNull();
         assertThat(clusterCrudService.findByIdAndEnvironmentId(GENERATED_UUID, ENV_ID).getConfiguration()).isEqualTo(
-            credentialsConfiguration()
+            aConfigurationWithCredentials()
         );
     }
 
@@ -397,20 +429,64 @@ class UpdateClusterUseCaseTest extends AbstractUseCaseTest {
         var output = updateClusterUseCase.execute(new UpdateClusterUseCase.Input(GENERATED_UUID, toUpdate, AUDIT_INFO));
 
         // Then
-        assertThat(output.cluster().getConfiguration()).isEqualTo(credentialsConfiguration());
+        assertThat(output.cluster().getConfiguration()).isEqualTo(aConfigurationWithCredentials());
     }
 
-    private static Map<String, Object> credentialsConfiguration() {
-        return Map.of(
-            "bootstrapServers",
-            "localhost:9092",
-            "security",
-            Map.of("protocol", "SASL_SSL", "sasl", Map.of("mechanism", Map.of("type", "PLAIN", "username", "u", "password", "p")))
+    @Test
+    void should_audit_the_fields_that_changed() {
+        // Given
+        givenStoredClusterWithCredentials();
+        var toUpdate = UpdateCluster.builder().name("Cluster 1 - 2").build();
+
+        // When
+        updateClusterUseCase.execute(new UpdateClusterUseCase.Input(GENERATED_UUID, toUpdate, AUDIT_INFO));
+
+        // Then
+        assertThatJson(auditCrudService.storage().get(0).getPatch()).isEqualTo(
+            "[{\"op\": \"replace\", \"path\": \"/name\", \"value\": \"Cluster 1 - 2\"}]"
+        );
+    }
+
+    @Test
+    void should_keep_credentials_out_of_the_audit() {
+        // Given
+        givenStoredClusterWithCredentials();
+        var toUpdate = UpdateCluster.builder().configuration(aConfigurationWithCredentials("localhost:9093", NEW_SASL_PASSWORD)).build();
+
+        // When
+        updateClusterUseCase.execute(new UpdateClusterUseCase.Input(GENERATED_UUID, toUpdate, AUDIT_INFO));
+
+        // Then
+        var patch = auditCrudService.storage().get(0).getPatch();
+        assertThatJson(patch).isEqualTo(
+            "[{\"op\": \"replace\", \"path\": \"/configuration/bootstrapServers\", \"value\": \"localhost:9093\"}]"
+        );
+        assertThat(patch).doesNotContain(SASL_PASSWORD, TRUSTSTORE_PASSWORD, KEYSTORE_PASSWORD);
+    }
+
+    @Test
+    void should_record_a_credential_only_update_without_the_credentials() {
+        // Given
+        givenStoredClusterWithCredentials();
+        var toUpdate = UpdateCluster.builder().configuration(aConfigurationWithCredentials(BOOTSTRAP_SERVERS, NEW_SASL_PASSWORD)).build();
+
+        // When
+        updateClusterUseCase.execute(new UpdateClusterUseCase.Input(GENERATED_UUID, toUpdate, AUDIT_INFO));
+
+        // Then
+        assertThat(auditCrudService.storage())
+            .singleElement()
+            .satisfies(audit -> {
+                assertThat(audit.getEvent()).isEqualTo(ClusterAuditEvent.CLUSTER_UPDATED.name());
+                assertThatJson(audit.getPatch()).isEqualTo("[]");
+            });
+        assertThat(clusterCrudService.findByIdAndEnvironmentId(GENERATED_UUID, ENV_ID).getConfiguration()).isEqualTo(
+            aConfigurationWithCredentials(BOOTSTRAP_SERVERS, NEW_SASL_PASSWORD)
         );
     }
 
     private void givenStoredClusterWithCredentials() {
-        existingCluster.setConfiguration(credentialsConfiguration());
+        existingCluster.setConfiguration(aConfigurationWithCredentials());
         ((ClusterCrudServiceInMemory) clusterCrudService).initWith(List.of(existingCluster));
     }
 

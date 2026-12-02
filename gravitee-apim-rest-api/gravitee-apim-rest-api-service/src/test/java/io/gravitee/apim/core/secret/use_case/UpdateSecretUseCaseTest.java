@@ -21,17 +21,22 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import inmemory.AbstractUseCaseTest;
+import inmemory.EventCrudInMemory;
+import inmemory.EventLatestCrudInMemory;
 import inmemory.SecretCrudServiceInMemory;
 import inmemory.SecretValueEncryptorInMemory;
 import io.gravitee.apim.core.audit.domain_service.AuditDomainService;
 import io.gravitee.apim.core.audit.model.AuditEntity;
 import io.gravitee.apim.core.audit.model.AuditProperties;
+import io.gravitee.apim.core.generic_event.domain_service.GenericEventPublicationDomainService;
+import io.gravitee.apim.core.generic_event.domain_service.GenericEventWriterDomainService;
 import io.gravitee.apim.core.secret.domain_service.SecretDomainService;
 import io.gravitee.apim.core.secret.exception.SecretKeptForCredentialException;
 import io.gravitee.apim.core.secret.exception.SecretNotFoundException;
 import io.gravitee.apim.core.secret.model.Secret;
 import io.gravitee.apim.core.secret.model.SecretAuditEvent;
 import io.gravitee.apim.core.secret.model.SecretValue;
+import io.gravitee.apim.infra.adapter.GraviteeJacksonMapper;
 import io.gravitee.apim.infra.json.jackson.JacksonJsonDiffProcessor;
 import java.time.ZoneId;
 import java.util.Map;
@@ -54,7 +59,19 @@ class UpdateSecretUseCaseTest extends AbstractUseCaseTest {
     void setUp() {
         useCase = new UpdateSecretUseCase(
             secretCrudService,
-            new SecretDomainService(secretCrudService, secretValueEncryptor, auditService)
+            new SecretDomainService(
+                secretCrudService,
+                secretValueEncryptor,
+                auditService,
+                new GenericEventPublicationDomainService(
+                    new GenericEventWriterDomainService(
+                        new EventCrudInMemory(),
+                        new EventLatestCrudInMemory(),
+                        GraviteeJacksonMapper.getInstance()
+                    ),
+                    GraviteeJacksonMapper.getInstance()
+                )
+            )
         );
     }
 
@@ -125,6 +142,17 @@ class UpdateSecretUseCaseTest extends AbstractUseCaseTest {
             "old-value"
         );
         assertThat(auditCrudService.storage()).isEmpty();
+    }
+
+    @Test
+    void should_change_the_value_of_a_key_that_starts_with_credential_in_another_case() {
+        var secret = givenASecret(aSecret().toBuilder().key("Credential.prod").build());
+
+        useCase.execute(update(secret.id(), "new-value"));
+
+        assertThat(secretValueEncryptor.decrypt(secret, secretCrudService.encryptedValueOf(secret.id()).orElseThrow())).isEqualTo(
+            "new-value"
+        );
     }
 
     private Secret givenASecret(Secret secret) {

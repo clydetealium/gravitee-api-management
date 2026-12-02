@@ -17,7 +17,9 @@ package io.gravitee.gamma.rest.core.observability.filter;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.gravitee.apim.core.analytics_engine.model.FacetSpec;
 import io.gravitee.apim.core.analytics_engine.model.FilterSpec;
+import io.gravitee.apim.core.analytics_engine.use_case.GetFilterValuesUseCase;
 import io.gravitee.apim.infra.domain_service.analytics_engine.definition.AnalyticsDefinitionYAMLQueryService;
 import io.gravitee.gamma.rest.core.observability.filter.model.ApiType;
 import io.gravitee.gamma.rest.core.observability.filter.model.Signal;
@@ -30,9 +32,11 @@ import io.gravitee.repository.analytics.engine.api.query.FilterOutcome;
 import io.gravitee.repository.elasticsearch.v4.analytics.engine.adapter.FilterAdapter;
 import io.gravitee.repository.elasticsearch.v4.analytics.engine.adapter.HTTPFieldResolver;
 import io.gravitee.repository.elasticsearch.v4.analytics.engine.adapter.MessageFieldResolver;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.DisplayNameGeneration;
 import org.junit.jupiter.api.DisplayNameGenerator;
 import org.junit.jupiter.api.Test;
@@ -70,6 +74,7 @@ class FilterCatalogParityTest {
             "CONSUMER_IP",
             "HTTP_USER_AGENT_DEVICE",
             "HTTP_USER_AGENT_OS_NAME",
+            "HTTP_PATH_MAPPING",
         }
     )
     void should_offer_for_message_an_analytics_filter_the_message_search_applies(String name) {
@@ -83,6 +88,14 @@ class FilterCatalogParityTest {
             assertThat(spec.signals()).containsExactly(Signal.ANALYTICS);
             assertThat(spec.apiTypes()).contains(ApiType.MESSAGE);
         });
+    }
+
+    /** The end user is a field of the connection document too: offered on Message screens, for logs and analytics alike. */
+    @Test
+    void should_offer_the_end_user_for_message_as_the_message_search_applies_it() {
+        assertThat(FilterAdapter.outcome(AnalyticsSearchPath.MESSAGE, Filter.Name.USER)).isEqualTo(FilterOutcome.APPLIED);
+        assertThat(new MessageFieldResolver().fromFilter(Filter.Name.USER)).isEqualTo("user");
+        assertThat(StaticFilters.USER.toSpec().apiTypes()).contains(ApiType.MESSAGE);
     }
 
     @Test
@@ -131,6 +144,31 @@ class FilterCatalogParityTest {
             .toList();
 
         assertThat(StaticFilters.identifying()).containsExactlyInAnyOrderElementsOf(platformIdentifying);
+    }
+
+    /** A keyword filter whose store holds no value pool is refused alike by Gamma and by the platform values use case. */
+    @Test
+    void gamma_should_refuse_the_value_listing_of_the_filters_the_platform_refuses() {
+        List<String> platformRefused = GetFilterValuesUseCase.withoutValueListing().stream().map(Enum::name).toList();
+
+        assertThat(platformRefused).isNotEmpty();
+        assertThat(StaticFilters.withoutValueListing()).containsExactlyInAnyOrderElementsOf(platformRefused);
+    }
+
+    /**
+     * The read scope follows {@link StaticFilters#identifying()}: a platform field identifying callers that Gamma left
+     * out would open per-request data to a reader of aggregates, as a condition or as a facet, whether or not Gamma
+     * lists it as a filter.
+     */
+    @Test
+    void gamma_should_classify_as_identifying_every_platform_field_identifying_callers() {
+        var platformIdentifying = Stream.concat(
+            Arrays.stream(FilterSpec.Name.values()).filter(FilterSpec.Name::isIdentifying).map(Enum::name),
+            Arrays.stream(FacetSpec.Name.values()).filter(FacetSpec.Name::isIdentifying).map(Enum::name)
+        ).toList();
+
+        assertThat(platformIdentifying).isNotEmpty();
+        assertThat(StaticFilters.identifying()).containsAll(platformIdentifying);
     }
 
     /** Two catalogs, two {@code Signal} enums: the platform one is spelled out here, once. */

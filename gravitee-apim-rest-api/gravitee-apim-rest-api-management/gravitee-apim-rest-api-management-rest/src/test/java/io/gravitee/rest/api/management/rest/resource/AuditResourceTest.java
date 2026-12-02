@@ -21,12 +21,18 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.*;
 
+import io.gravitee.apim.core.audit.model.event.AiWorkspaceAuditEvent;
+import io.gravitee.apim.core.audit.model.event.ApiProductAuditEvent;
+import io.gravitee.apim.core.audit.model.event.ApprovalAuditEvent;
+import io.gravitee.apim.core.cluster.model.ClusterAuditEvent;
 import io.gravitee.common.data.domain.MetadataPage;
 import io.gravitee.common.http.HttpStatusCode;
 import io.gravitee.node.api.license.License;
 import io.gravitee.node.api.license.LicenseManager;
+import io.gravitee.repository.management.model.Audit;
 import io.gravitee.rest.api.model.audit.AuditEntity;
 import io.gravitee.rest.api.model.audit.AuditQuery;
+import jakarta.ws.rs.core.GenericType;
 import jakarta.ws.rs.core.Response;
 import java.util.*;
 import javax.inject.Inject;
@@ -70,6 +76,36 @@ public class AuditResourceTest extends AbstractResourceTest {
         when(license.isFeatureEnabled("apim-audit-trail")).thenReturn(false);
         final Response response = envTarget().request().get();
         assertEquals(HttpStatusCode.FORBIDDEN_403, response.getStatus());
+    }
+
+    @Test
+    public void should_list_the_authorization_audit_events() {
+        final Response response = envTarget().path("events").request().get();
+
+        assertEquals(HttpStatusCode.OK_200, response.getStatus());
+        List<String> events = response.readEntity(new GenericType<>() {});
+        assertTrue(events.containsAll(Arrays.stream(Audit.AuthorizationAuditEvent.values()).map(Enum::name).toList()), events.toString());
+        assertEquals(31, Audit.AuthorizationAuditEvent.values().length);
+        assertEquals(events.size(), new HashSet<>(events).size(), events.toString());
+        assertEquals(events.stream().sorted().toList(), events);
+    }
+
+    @Test
+    public void should_list_the_events_of_the_core_audit_model_so_that_they_can_be_filtered() {
+        final Response response = envTarget().path("events").request().get();
+
+        assertEquals(HttpStatusCode.OK_200, response.getStatus());
+        List<String> events = response.readEntity(new GenericType<>() {});
+        assertTrue(events.containsAll(namesOf(ApprovalAuditEvent.values())), events.toString());
+        assertTrue(events.containsAll(namesOf(AiWorkspaceAuditEvent.values())), events.toString());
+        assertTrue(events.containsAll(namesOf(ApiProductAuditEvent.values())), events.toString());
+        assertTrue(events.containsAll(namesOf(ClusterAuditEvent.values())), events.toString());
+        assertEquals(events.size(), new HashSet<>(events).size(), events.toString());
+        assertEquals(events.stream().sorted().toList(), events);
+    }
+
+    private static List<String> namesOf(Enum<?>[] constants) {
+        return Arrays.stream(constants).map(Enum::name).toList();
     }
 
     @Test
@@ -146,19 +182,19 @@ public class AuditResourceTest extends AbstractResourceTest {
     }
 
     @Test
-    public void should_list_the_guardian_events() {
+    public void should_list_the_guardrail_events() {
         final Response response = envTarget().path("events").request().get();
 
         assertEquals(HttpStatusCode.OK_200, response.getStatus());
         assertThat(response.readEntity(String.class))
             .as("listed audit events")
             .contains(
-                "\"GUARDIAN_CREATED\"",
-                "\"GUARDIAN_UPDATED\"",
-                "\"GUARDIAN_DEPLOYED\"",
-                "\"GUARDIAN_UNDEPLOYED\"",
-                "\"GUARDIAN_ROLLED_BACK\"",
-                "\"GUARDIAN_DELETED\""
+                "\"GUARDRAIL_CREATED\"",
+                "\"GUARDRAIL_UPDATED\"",
+                "\"GUARDRAIL_DEPLOYED\"",
+                "\"GUARDRAIL_UNDEPLOYED\"",
+                "\"GUARDRAIL_ROLLED_BACK\"",
+                "\"GUARDRAIL_DELETED\""
             );
     }
 

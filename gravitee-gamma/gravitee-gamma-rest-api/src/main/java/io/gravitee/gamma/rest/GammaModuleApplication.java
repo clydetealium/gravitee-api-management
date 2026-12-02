@@ -17,6 +17,7 @@ package io.gravitee.gamma.rest;
 
 import com.fasterxml.jackson.core.util.JacksonFeature;
 import io.gravitee.gamma.rest.resources.GammaRootResource;
+import io.gravitee.gamma.rest.resources.GammaTechnicalDomainExceptionMapper;
 import io.gravitee.gamma.rest.resources.GammaUIResource;
 import io.gravitee.gamma.rest.resources.OpenAPIResource;
 import io.gravitee.gamma.rest.resources.ParamExceptionMapper;
@@ -27,8 +28,9 @@ import io.gravitee.gamma.rest.resources.gravitee_plugin.AgentProviderPluginResou
 import io.gravitee.gamma.rest.resources.gravitee_plugin.PluginResource;
 import io.gravitee.gamma.rest.resources.gravitee_plugin.PolicyPluginResource;
 import io.gravitee.gamma.rest.resources.gravitee_plugin.ResourcePluginResource;
-import io.gravitee.gamma.rest.resources.guardian.GuardianResource;
-import io.gravitee.gamma.rest.resources.guardian.GuardiansResource;
+import io.gravitee.gamma.rest.resources.guardrail.GuardrailResource;
+import io.gravitee.gamma.rest.resources.guardrail.GuardrailVersionConflictExceptionMapper;
+import io.gravitee.gamma.rest.resources.guardrail.GuardrailsResource;
 import io.gravitee.gamma.rest.resources.observability.GammaObservabilityResource;
 import io.gravitee.gamma.rest.resources.observability.analytics.AnalyticsDefinitionResource;
 import io.gravitee.gamma.rest.resources.observability.analytics.AnalyticsResource;
@@ -53,7 +55,6 @@ import io.gravitee.rest.api.management.rest.provider.NotAllowedExceptionMapper;
 import io.gravitee.rest.api.management.rest.provider.NotFoundDomainExceptionMapper;
 import io.gravitee.rest.api.management.rest.provider.NotFoundExceptionMapper;
 import io.gravitee.rest.api.management.rest.provider.PayloadInputBodyReader;
-import io.gravitee.rest.api.management.rest.provider.TechnicalDomainExceptionMapper;
 import io.gravitee.rest.api.management.rest.provider.ThrowableMapper;
 import io.gravitee.rest.api.management.rest.provider.ValidationDomainExceptionMapper;
 import io.gravitee.rest.api.rest.filter.GraviteeContextResponseFilter;
@@ -75,8 +76,8 @@ public class GammaModuleApplication extends ResourceConfig {
         register(GammaRootResource.class);
         register(GammaUIResource.class);
         register(OpenAPIResource.class);
-        register(GuardiansResource.class);
-        register(GuardianResource.class);
+        register(GuardrailsResource.class);
+        register(GuardrailResource.class);
         register(CredentialsResource.class);
         register(CredentialResource.class);
         register(GammaObservabilityResource.class);
@@ -111,9 +112,10 @@ public class GammaModuleApplication extends ResourceConfig {
         register(ConflictDomainExceptionMapper.class);
         register(NotAllowedDomainExceptionMapper.class);
         register(NotFoundDomainExceptionMapper.class);
-        register(TechnicalDomainExceptionMapper.class);
+        register(GammaTechnicalDomainExceptionMapper.class);
         register(JsonMappingExceptionMapper.class);
         register(DashboardVersionConflictExceptionMapper.class);
+        register(GuardrailVersionConflictExceptionMapper.class);
 
         register(SecurityContextFilter.class);
         register(PermissionsFilter.class);

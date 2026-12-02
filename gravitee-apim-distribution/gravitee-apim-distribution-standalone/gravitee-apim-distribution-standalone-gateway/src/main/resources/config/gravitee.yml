@@ -255,7 +255,7 @@ secrets:
 #kafka:
 #  enabled: false
 #
-#  routingMode: host # default is host. Only host is supported for now.
+#  routingMode: host # host or port. Default is host.
 #  # Routing Host Mode
 #  routingHostMode:
 #    brokerPrefix: broker-          # default is broker-
@@ -332,6 +332,13 @@ secrets:
 #    # backend would collide on the same domain.
 #    virtualClusterBrokerDomainPattern: broker{realBrokerId}-c{clusterIndex}-{apiHost}.mycompany.org
 #
+#  # Routing Port Mode: applies only when routingMode is `port`. The gateway opens no shared listener: each plan of a
+#  # native Kafka API opens its own bootstrap port and broker port range, set on the plan, and a plan without a
+#  # bootstrap port is not routable. In `host` routing mode the listener always serves TLS and SNI.
+#  routingPortMode:
+#    # Whether the Kafka listener serves TLS (default is false). The tcp probe follows this setting.
+#    secured: false
+#
 #  # Kafka probe
 #  probe:
 #    # When protocol is tcp, the probe only checks the kafka port is listening by attempting a basic TCP connection (default).
@@ -351,6 +358,18 @@ secrets:
 #  api-key:
 #    securityMechanisms: PLAIN, SCRAM-SHA-256, SCRAM-SHA-512
 
+#  # How often, in milliseconds, the gateway checks the credential of each open client connection and closes the ones
+#  # whose API key was revoked or expired, or whose subscription was closed, paused or has ended. Clients only
+#  # authenticate when they connect, and API key plans never re-authenticate, so without this check an open
+#  # connection outlives its credential. 0 or less turns the check off.
+#  credentialRevalidationInterval: 10_000 # default is 10_000 ms
+
+#  # OAuth2 and JWT plans: the longest time, in milliseconds, a client connection stays authenticated with one token.
+#  # The client must re-authenticate before the token expires or this lifetime ends, whichever comes first, or the
+#  # gateway closes the connection.
+#  oauthbearer:
+#    maxTokenLifetime: 3_600_000 # default is 3_600_000 ms (1 hour)
+
 #  # Kafka Network settings
 #  port: 9092
 #  host: 0.0.0.0
@@ -358,7 +377,8 @@ secrets:
 #  tcpKeepAlive: true
 #  instances: 0
 #  requestTimeout: 35_000 # default is 35_000 ms
-#  # Forced to `true` when routingMode is `host`
+#  # Forced to `true` when routingMode is `host`. In `port` routing mode, deprecated for `routingPortMode.secured`:
+#  # still honoured when `routingPortMode.secured` is unset, ignored when it is set.
 #  secured: true
 #  ssl:
 #    # Forced to `true` when routingMode is `host`
@@ -731,6 +751,12 @@ reporters:
 #      username: user
 #      password: secret
 #      api_key: <encoded API key> # Instead of username/password, e.g. for Elastic Cloud Serverless. Do not set both.
+#    ssl:
+#      trustAll: false # Accept any certificate from an https endpoint, without checking it (default false)
+#      truststore:     # Certificate authorities to trust. Without it, the JVM default truststore applies
+#        type: pem     # jks, pkcs12 or pem
+#        path: ${gravitee.home}/security/elasticsearch-ca.pem
+#        password: secret # jks and pkcs12 only
 #    http:
 #      timeout: 30000 # in milliseconds
 #      proxy:
@@ -1064,7 +1090,22 @@ api:
 #    notificationInterval: 5 # Number of retries after which the notification needs to be sent
   # API level Secret manager configuration
 #  secrets:
+#    # Key encryption key (KEK) of the Management API, base64 of 32 random bytes. Used by the gravitee provider
+#    # unless its own configuration.encryption.key is set.
+#    encryption:
+#      key: <base64 of 32 random bytes>
 #    providers:
+#      # gravitee provider: reads the secrets stored through the Management API, as /gravitee/{key}:value?envId={envId}.
+#      # The secrets service refuses a reference whose envId is not the environment of the API, and the provider reads
+#      # the secret of that environment only. Keep the id gravitee.
+#      # Any gateway holding the KEK can decrypt the secrets of every environment, so give it only to gateways that
+#      # serve environments allowed to read them.
+#      - id: gravitee
+#        plugin: gravitee
+#        configuration:
+#          enabled: true
+#          # encryption:
+#          #   key: <base64 of 32 random bytes>   # defaults to api.secrets.encryption.key
 #      # exists on all environments
 #      - id: all                # uri starts with '/all/...'
 #        plugin: vault

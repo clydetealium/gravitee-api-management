@@ -89,8 +89,8 @@ public class NoOpManagementRepositoryConfiguration {
     }
 
     @Bean
-    public GuardianRepository guardianRepository() {
-        return new NoOpGuardianRepository();
+    public GuardrailRepository guardrailRepository() {
+        return new NoOpGuardrailRepository();
     }
 
     @Bean
@@ -116,5 +116,10 @@ public class NoOpManagementRepositoryConfiguration {
     @Bean
     public CredentialRepository credentialRepository() {
         return new NoOpCredentialRepository();
+    }
+
+    @Bean
+    public LiveSessionRepository liveSessionRepository() {
+        return new NoOpLiveSessionRepository();
     }
 }

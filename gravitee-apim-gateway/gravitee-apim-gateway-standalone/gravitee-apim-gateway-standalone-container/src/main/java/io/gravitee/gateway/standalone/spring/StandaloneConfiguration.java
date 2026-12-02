@@ -17,6 +17,7 @@ package io.gravitee.gateway.standalone.spring;
 
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.gravitee.apim.plugin.secrets.GraviteeSecretProviderConfiguration;
 import io.gravitee.common.event.EventManager;
 import io.gravitee.common.event.impl.EventManagerImpl;
 import io.gravitee.definition.jackson.datatype.GraviteeMapper;
@@ -30,8 +31,9 @@ import io.gravitee.gateway.handlers.accesspoint.spring.AccessPointConfiguration;
 import io.gravitee.gateway.handlers.api.spring.ApiHandlerConfiguration;
 import io.gravitee.gateway.handlers.api.spring.ApiProductConfiguration;
 import io.gravitee.gateway.handlers.api.spring.ApprovalConfiguration;
+import io.gravitee.gateway.handlers.api.spring.RuntimeOverlayConfiguration;
 import io.gravitee.gateway.handlers.cluster.spring.ClusterConfiguration;
-import io.gravitee.gateway.handlers.guardian.spring.GuardianConfiguration;
+import io.gravitee.gateway.handlers.guardrail.spring.GuardrailConfiguration;
 import io.gravitee.gateway.handlers.sharedpolicygroup.spring.SharedPolicyGroupConfiguration;
 import io.gravitee.gateway.opentelemetry.spring.OpenTelemetryConfiguration;
 import io.gravitee.gateway.platform.spring.PlatformConfiguration;
@@ -65,16 +67,18 @@ import org.springframework.context.annotation.Primary;
         ApiHandlerConfiguration.class,
         AccessPointConfiguration.class,
         SharedPolicyGroupConfiguration.class,
-        GuardianConfiguration.class,
+        GuardrailConfiguration.class,
         ClusterConfiguration.class,
         ApiProductConfiguration.class,
         ApprovalConfiguration.class,
+        RuntimeOverlayConfiguration.class,
         DictionaryConfiguration.class,
         GenericEventConfiguration.class,
         PolicyConfiguration.class,
         PlatformConfiguration.class,
         ConnectorConfiguration.class,
         RequestConfiguration.class,
+        GraviteeSecretProviderConfiguration.class,
     }
 )
 public class StandaloneConfiguration {

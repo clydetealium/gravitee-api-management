@@ -99,6 +99,8 @@ public class ApiMongo extends DeprecatedAuditable {
 
     private Set<String> categories;
 
+    private Set<String> guardrails;
+
     private List<String> labels;
 
     private List<ApiMetadataMongo> metadatas;

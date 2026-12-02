@@ -10,7 +10,8 @@
     "environmentId": "environment1",
     "organizationId": "organization1",
     "name": "Secondary Portal",
-    "activeThemeId": "theme-portal2"
+    "activeThemeId": "theme-portal2",
+    "createdFromConsole": true
   },
   {
     "id": "portal3",
@@ -18,12 +19,13 @@
     "organizationId": "organization1",
     "name": "Env2 Portal",
     "defaultPortal": true,
-    "url": "https://portal.env2.example"
+    "accessPointId": "shared-access-point"
   },
   {
     "id": "portal4",
     "environmentId": "environment3",
     "organizationId": "organization2",
-    "name": "Org2 Portal"
+    "name": "Org2 Portal",
+    "accessPointId": "shared-access-point"
   }
 ]

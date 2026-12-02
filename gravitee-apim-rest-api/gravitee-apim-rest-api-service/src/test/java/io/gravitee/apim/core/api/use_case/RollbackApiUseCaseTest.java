@@ -20,11 +20,15 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.assertj.core.api.SoftAssertions.assertSoftly;
 import static org.assertj.core.groups.Tuple.tuple;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -36,6 +40,7 @@ import fixtures.definition.ApiDefinitionFixtures;
 import inmemory.*;
 import inmemory.ApiCrudServiceInMemory;
 import inmemory.AuditCrudServiceInMemory;
+import inmemory.CredentialCrudServiceInMemory;
 import inmemory.EventCrudInMemory;
 import inmemory.EventQueryServiceInMemory;
 import inmemory.FlowCrudServiceInMemory;
@@ -47,6 +52,7 @@ import inmemory.UserCrudServiceInMemory;
 import io.gravitee.apim.core.api.domain_service.ApiIndexerDomainService;
 import io.gravitee.apim.core.api.domain_service.ApiMetadataDecoderDomainService;
 import io.gravitee.apim.core.api.domain_service.ApiStateDomainService;
+import io.gravitee.apim.core.api.domain_service.DeployApiInternalFlowDomainService;
 import io.gravitee.apim.core.api.domain_service.UpdateApiDomainService;
 import io.gravitee.apim.core.api.domain_service.UpdateNativeApiDomainService;
 import io.gravitee.apim.core.api.domain_service.property.PropertyDomainService;
@@ -58,7 +64,10 @@ import io.gravitee.apim.core.audit.model.event.PlanAuditEvent;
 import io.gravitee.apim.core.cluster.domain_service.ClusterBindingPermissionDomainService;
 import io.gravitee.apim.core.cluster.exception.ClusterBindingNotAllowedException;
 import io.gravitee.apim.core.cluster.model.Cluster;
+import io.gravitee.apim.core.deployment.service_provider.ApiDeploymentGate;
 import io.gravitee.apim.core.event.model.Event;
+import io.gravitee.apim.core.exception.ConflictDomainException;
+import io.gravitee.apim.core.exception.TechnicalDomainException;
 import io.gravitee.apim.core.exception.ValidationDomainException;
 import io.gravitee.apim.core.membership.domain_service.ApiPrimaryOwnerDomainService;
 import io.gravitee.apim.core.membership.model.Membership;
@@ -71,10 +80,13 @@ import io.gravitee.apim.core.plan.domain_service.DeprecatePlanDomainService;
 import io.gravitee.apim.core.plan.domain_service.UpdatePlanDomainService;
 import io.gravitee.apim.core.plan.model.Plan;
 import io.gravitee.apim.core.search.model.IndexableApi;
+import io.gravitee.apim.core.secret.domain_service.SecretReferencePermissionDomainService;
+import io.gravitee.apim.core.secret.exception.SecretReferenceNotAllowedException;
 import io.gravitee.apim.core.subscription.domain_service.CloseSubscriptionDomainService;
 import io.gravitee.apim.core.user.model.BaseUserEntity;
 import io.gravitee.apim.infra.adapter.ApiAdapter;
 import io.gravitee.apim.infra.adapter.GraviteeJacksonMapper;
+import io.gravitee.apim.infra.credential.SpelSecretExpressionParser;
 import io.gravitee.apim.infra.domain_service.api.ApiStateDomainServiceLegacyWrapper;
 import io.gravitee.apim.infra.domain_service.api.CategoryDomainServiceImpl;
 import io.gravitee.apim.infra.domain_service.api.UpdateApiDomainServiceImpl;
@@ -85,6 +97,7 @@ import io.gravitee.common.utils.TimeProvider;
 import io.gravitee.definition.model.*;
 import io.gravitee.definition.model.cluster.ClusterType;
 import io.gravitee.definition.model.flow.Flow;
+import io.gravitee.definition.model.guardrail.GuardrailSteps;
 import io.gravitee.definition.model.v4.ApiType;
 import io.gravitee.definition.model.v4.flow.AbstractFlow;
 import io.gravitee.definition.model.v4.listener.entrypoint.Entrypoint;
@@ -101,6 +114,7 @@ import io.gravitee.rest.api.model.v4.api.UpdateApiEntity;
 import io.gravitee.rest.api.service.common.ExecutionContext;
 import io.gravitee.rest.api.service.common.UuidString;
 import io.gravitee.rest.api.service.converter.CategoryMapper;
+import io.gravitee.rest.api.service.exceptions.ApiNotDeployableException;
 import io.gravitee.rest.api.service.v4.ApiService;
 import java.sql.Date;
 import java.time.Clock;
@@ -134,12 +148,16 @@ class RollbackApiUseCaseTest {
 
     private final AuditCrudServiceInMemory auditCrudService = new AuditCrudServiceInMemory();
     private final EventCrudInMemory eventCrudService = new EventCrudInMemory();
+    private final EventLatestCrudInMemory eventLatestCrudService = new EventLatestCrudInMemory();
+    private final EventLatestQueryServiceInMemory deployments = new EventLatestQueryServiceInMemory();
     private final EventQueryServiceInMemory eventQueryService = new EventQueryServiceInMemory();
     private final PlanCrudServiceInMemory planCrudService = new PlanCrudServiceInMemory();
     private final PlanQueryServiceInMemory planQueryService = new PlanQueryServiceInMemory();
     private final UserCrudServiceInMemory userCrudService = new UserCrudServiceInMemory();
     private final SubscriptionQueryServiceInMemory subscriptionCrudService = new SubscriptionQueryServiceInMemory();
     private final ApiCrudServiceInMemory apiCrudService = new ApiCrudServiceInMemory();
+    private final ApiDefinitionCrudServiceInMemory definitions = new ApiDefinitionCrudServiceInMemory(apiCrudService);
+    private final ApiQueryServiceInMemory apiQueryService = new ApiQueryServiceInMemory(apiCrudService);
     private final SubscriptionQueryServiceInMemory subscriptionQueryService = new SubscriptionQueryServiceInMemory();
     private final FlowCrudServiceInMemory flowCrudService = new FlowCrudServiceInMemory();
     private final ApiStateDomainService apiStateDomainService = mock(ApiStateDomainServiceLegacyWrapper.class);
@@ -152,6 +170,7 @@ class RollbackApiUseCaseTest {
     private final RoleQueryServiceInMemory roleQueryService = new RoleQueryServiceInMemory();
     private final ClusterQueryServiceInMemory clusterQueryService = new ClusterQueryServiceInMemory();
     private final PermissionDomainService permissionDomainService = mock(PermissionDomainService.class);
+    private final ApiDeploymentGate apiDeploymentValidator = mock(ApiDeploymentGate.class);
 
     @Mock
     CreatePlanDomainService createPlanDomainService;
@@ -232,7 +251,15 @@ class RollbackApiUseCaseTest {
             apiStateDomainService,
             updateNativeApiDomainService,
             new PropertyDomainService(dataEncryptor),
-            new ClusterBindingPermissionDomainService(clusterQueryService, permissionDomainService, GraviteeJacksonMapper.getInstance())
+            new ClusterBindingPermissionDomainService(clusterQueryService, permissionDomainService, GraviteeJacksonMapper.getInstance()),
+            new DeployApiInternalFlowDomainService(definitions, eventCrudService, eventLatestCrudService, deployments),
+            apiDeploymentValidator,
+            new SecretReferencePermissionDomainService(
+                new SpelSecretExpressionParser(),
+                permissionDomainService,
+                new CredentialCrudServiceInMemory(),
+                GraviteeJacksonMapper.getInstance()
+            )
         );
 
         this.initializePrimaryOwnerData();
@@ -247,6 +274,8 @@ class RollbackApiUseCaseTest {
         Stream.of(
             auditCrudService,
             eventCrudService,
+            eventLatestCrudService,
+            deployments,
             eventQueryService,
             planCrudService,
             planQueryService,
@@ -266,10 +295,10 @@ class RollbackApiUseCaseTest {
         var eventId = "event-not-found-id";
 
         // When
-        var throwable = catchThrowable(() -> useCase.execute(new RollbackApiUseCase.Input(eventId, AUDIT_INFO)));
+        var throwable = catchThrowable(() -> useCase.execute(new RollbackApiUseCase.Input(API_ID, eventId, AUDIT_INFO)));
 
         // Then
-        assertThat(throwable).isInstanceOf(IllegalStateException.class).hasMessage("Cannot rollback an event that is not a publish event!");
+        assertThat(throwable).isInstanceOf(ValidationDomainException.class).hasMessageContaining("is not a deployment of the api");
     }
 
     @Test
@@ -279,10 +308,42 @@ class RollbackApiUseCaseTest {
         eventQueryService.initWith(List.of(event));
 
         // When
-        var throwable = catchThrowable(() -> useCase.execute(new RollbackApiUseCase.Input(event.getId(), AUDIT_INFO)));
+        var throwable = catchThrowable(() -> useCase.execute(new RollbackApiUseCase.Input(API_ID, event.getId(), AUDIT_INFO)));
 
         // Then
-        assertThat(throwable).isInstanceOf(IllegalStateException.class).hasMessage("Cannot rollback an event that is not a publish event!");
+        assertThat(throwable).isInstanceOf(ValidationDomainException.class).hasMessageContaining("is not a deployment of the api");
+    }
+
+    /**
+     * The caller hands over an event id, and the permission filter checked the API of the URL: a deployment of
+     * another environment is another tenant's, and restoring it here would spend this authorization on it.
+     */
+    @Test
+    void should_not_rollback_api_from_an_event_of_another_environment() throws JsonProcessingException {
+        var event = givenARevisionRunning(null);
+        eventQueryService.initWith(List.of(event.toBuilder().environments(Set.of("another-environment")).build()));
+
+        var throwable = catchThrowable(() -> useCase.execute(new RollbackApiUseCase.Input(API_ID, event.getId(), AUDIT_INFO)));
+
+        assertSoftly(softly -> {
+            softly.assertThat(throwable).as("an event of another environment").isInstanceOf(ValidationDomainException.class);
+            softly.assertThat(eventCrudService.storage()).as("events written").isEmpty();
+            softly.assertThat(apiCrudService.get(API_ID).getName()).as("stored api name").isEqualTo("api-name");
+        });
+    }
+
+    /** The event names the API to restore, and the permission filter checked another one: the two must be the same. */
+    @Test
+    void should_not_rollback_api_from_an_event_of_another_api() throws JsonProcessingException {
+        var event = givenARevisionRunning(null);
+
+        var throwable = catchThrowable(() -> useCase.execute(new RollbackApiUseCase.Input("another-api", event.getId(), AUDIT_INFO)));
+
+        assertSoftly(softly -> {
+            softly.assertThat(throwable).as("an event of another api").isInstanceOf(ValidationDomainException.class);
+            softly.assertThat(eventCrudService.storage()).as("events written").isEmpty();
+            softly.assertThat(apiCrudService.get(API_ID).getName()).as("stored api name").isEqualTo("api-name");
+        });
     }
 
     @Test
@@ -292,20 +353,25 @@ class RollbackApiUseCaseTest {
         eventQueryService.initWith(List.of(event));
 
         // When
-        var throwable = catchThrowable(() -> useCase.execute(new RollbackApiUseCase.Input(event.getId(), AUDIT_INFO)));
+        var throwable = catchThrowable(() -> useCase.execute(new RollbackApiUseCase.Input(API_ID, event.getId(), AUDIT_INFO)));
 
         // Then
-        assertThat(throwable).isInstanceOf(IllegalStateException.class).hasMessage("Cannot rollback an event that is not a publish event!");
+        assertThat(throwable).isInstanceOf(ValidationDomainException.class).hasMessageContaining("is not a deployment of the api");
     }
 
     @Test
     void should_not_rollback_api_when_api_definition_version_is_null() {
         // Given
-        var event = Event.builder().id("event-id").type(EventType.PUBLISH_API).environments(Set.of(ENVIRONMENT_ID)).payload("{}").build();
+        var event = Event.builder()
+            .id("event-id")
+            .type(EventType.PUBLISH_API)
+            .environments(Set.of(ENVIRONMENT_ID))
+            .payload("{\"id\":\"" + API_ID + "\"}")
+            .build();
         eventQueryService.initWith(List.of(event));
 
         // Whenx
-        var throwable = catchThrowable(() -> useCase.execute(new RollbackApiUseCase.Input(event.getId(), AUDIT_INFO)));
+        var throwable = catchThrowable(() -> useCase.execute(new RollbackApiUseCase.Input(API_ID, event.getId(), AUDIT_INFO)));
 
         // Then
         assertThat(throwable)
@@ -320,12 +386,12 @@ class RollbackApiUseCaseTest {
             .id("event-id")
             .type(EventType.PUBLISH_API)
             .environments(Set.of(ENVIRONMENT_ID))
-            .payload("{\"definitionVersion\":\"FEDERATED\"}")
+            .payload("{\"id\":\"" + API_ID + "\",\"definitionVersion\":\"FEDERATED\"}")
             .build();
         eventQueryService.initWith(List.of(event));
 
         // When
-        var throwable = catchThrowable(() -> useCase.execute(new RollbackApiUseCase.Input(event.getId(), AUDIT_INFO)));
+        var throwable = catchThrowable(() -> useCase.execute(new RollbackApiUseCase.Input(API_ID, event.getId(), AUDIT_INFO)));
 
         // Then
         assertThat(throwable)
@@ -406,7 +472,7 @@ class RollbackApiUseCaseTest {
         eventQueryService.initWith(List.of(event));
 
         // When
-        useCase.execute(new RollbackApiUseCase.Input(event.getId(), AUDIT_INFO));
+        useCase.execute(new RollbackApiUseCase.Input(API_ID, event.getId(), AUDIT_INFO));
 
         // Then the stored definition carries the deployed one again
         var rolledBack = apiCrudService.get(API_ID);
@@ -477,7 +543,7 @@ class RollbackApiUseCaseTest {
             .build();
         eventQueryService.initWith(List.of(event));
 
-        var throwable = catchThrowable(() -> useCase.execute(new RollbackApiUseCase.Input(event.getId(), AUDIT_INFO)));
+        var throwable = catchThrowable(() -> useCase.execute(new RollbackApiUseCase.Input(API_ID, event.getId(), AUDIT_INFO)));
 
         assertThat(throwable).isInstanceOf(ClusterBindingNotAllowedException.class).hasMessageContaining("[Production]");
         assertThat(
@@ -524,7 +590,7 @@ class RollbackApiUseCaseTest {
             .build();
         eventQueryService.initWith(List.of(event));
 
-        useCase.execute(new RollbackApiUseCase.Input(event.getId(), AUDIT_INFO));
+        useCase.execute(new RollbackApiUseCase.Input(API_ID, event.getId(), AUDIT_INFO));
 
         assertThat(apiCrudService.get(API_ID).getApiDefinitionNativeV4().getProperties())
             .extracting(Property::getKey, Property::getValue, Property::isEncrypted)
@@ -538,12 +604,12 @@ class RollbackApiUseCaseTest {
             .id("event-id")
             .type(EventType.PUBLISH_API)
             .environments(Set.of(ENVIRONMENT_ID))
-            .payload("{\"definitionVersion\":\"1.0.0\"}")
+            .payload("{\"id\":\"" + API_ID + "\",\"definitionVersion\":\"1.0.0\"}")
             .build();
         eventQueryService.initWith(List.of(event));
 
         // When
-        var throwable = catchThrowable(() -> useCase.execute(new RollbackApiUseCase.Input(event.getId(), AUDIT_INFO)));
+        var throwable = catchThrowable(() -> useCase.execute(new RollbackApiUseCase.Input(API_ID, event.getId(), AUDIT_INFO)));
 
         // Then
         assertThat(throwable)
@@ -612,7 +678,7 @@ class RollbackApiUseCaseTest {
         });
 
         // When
-        useCase.execute(new RollbackApiUseCase.Input(event.getId(), AUDIT_INFO));
+        useCase.execute(new RollbackApiUseCase.Input(API_ID, event.getId(), AUDIT_INFO));
 
         // Then
         verify(delegateApiService).update(
@@ -678,13 +744,47 @@ class RollbackApiUseCaseTest {
             ApiModelFixtures.aModelHttpApiV4().toBuilder().id(existingApi.getId()).build()
         );
 
-        useCase.execute(new RollbackApiUseCase.Input(event.getId(), AUDIT_INFO));
+        useCase.execute(new RollbackApiUseCase.Input(API_ID, event.getId(), AUDIT_INFO));
 
         var updateApiEntity = ArgumentCaptor.forClass(UpdateApiEntity.class);
         verify(delegateApiService).update(any(), eq(existingApi.getId()), updateApiEntity.capture(), eq(false), eq(USER_ID));
         assertThat(updateApiEntity.getValue().getProperties())
             .extracting(Property::getKey, Property::getValue, Property::isEncrypted)
             .containsExactly(tuple("secret", "old-ciphertext", true));
+    }
+
+    @Test
+    void should_refuse_a_rollback_bringing_back_a_store_secret_reference_without_the_secret_read_permission() throws Exception {
+        var eventApiDefinition = io.gravitee.definition.model.v4.Api.builder()
+            .id(existingApi.getId())
+            .name("api-previous-name")
+            .apiVersion("api-previous-version")
+            .properties(
+                List.of(
+                    Property.builder().key("db").value("{#secrets.get('/gravitee/db-password:value?envId=" + ENVIRONMENT_ID + "')}").build()
+                )
+            )
+            .build();
+        var apiRepositoryModel = io.gravitee.repository.management.model.Api.builder()
+            .id(eventApiDefinition.getId())
+            .name(eventApiDefinition.getName())
+            .version(eventApiDefinition.getApiVersion())
+            .definitionVersion(eventApiDefinition.getDefinitionVersion())
+            .visibility(io.gravitee.repository.management.model.Visibility.PUBLIC)
+            .definition(GraviteeJacksonMapper.getInstance().writeValueAsString(eventApiDefinition))
+            .build();
+        var event = Event.builder()
+            .id("event-id")
+            .type(EventType.PUBLISH_API)
+            .environments(Set.of(ENVIRONMENT_ID))
+            .payload(GraviteeJacksonMapper.getInstance().writeValueAsString(apiRepositoryModel))
+            .build();
+        eventQueryService.initWith(List.of(event));
+
+        var throwable = catchThrowable(() -> useCase.execute(new RollbackApiUseCase.Input(API_ID, event.getId(), AUDIT_INFO)));
+
+        assertThat(throwable).isInstanceOf(SecretReferenceNotAllowedException.class);
+        verify(delegateApiService, never()).update(any(), any(), any(), anyBoolean(), any());
     }
 
     @Test
@@ -742,7 +842,7 @@ class RollbackApiUseCaseTest {
         });
 
         // When
-        useCase.execute(new RollbackApiUseCase.Input(event.getId(), AUDIT_INFO));
+        useCase.execute(new RollbackApiUseCase.Input(API_ID, event.getId(), AUDIT_INFO));
 
         // Then — null must be propagated, not replaced by empty-collection defaults
         verify(delegateApiService).update(
@@ -871,7 +971,7 @@ class RollbackApiUseCaseTest {
         });
 
         // When
-        useCase.execute(new RollbackApiUseCase.Input(event.getId(), AUDIT_INFO));
+        useCase.execute(new RollbackApiUseCase.Input(API_ID, event.getId(), AUDIT_INFO));
 
         // Then
         verify(delegateApiService).update(
@@ -920,6 +1020,100 @@ class RollbackApiUseCaseTest {
 
     @Nested
     class RollbackApiV4toV2Proxy {
+
+        /**
+         * A V2 definition holds no internal flow, so the rolled-back API runs no Guardrail: the index must say so,
+         * and the gateways must stop running the steps instead of keeping them until someone deploys the API.
+         */
+        @Test
+        void should_stop_running_the_guardrails_of_the_v4_definition() throws JsonProcessingException {
+            apiCrudService.update(ApiAdapter.INSTANCE.toCoreModel(apiV4().build()));
+            givenTheStoredApiRuns(guardrails("guardrail-1"));
+            givenTheGatewaysRun(EventType.PUBLISH_API);
+            var event = givenAV2Revision();
+
+            useCase.execute(new RollbackApiUseCase.Input(API_ID, event.getId(), AUDIT_INFO));
+
+            assertSoftly(softly -> {
+                // the index is written from this definition, by the same targeted write; what it then answers is
+                // ApiRepositoryTest's subject, on both stores
+                softly
+                    .assertThat(apiCrudService.get(API_ID).getApiDefinitionHttpV4())
+                    .as("v4 definition the index would project, gone with the rollback")
+                    .isNull();
+                softly
+                    .assertThat(eventCrudService.storage())
+                    .as("events written")
+                    .singleElement()
+                    .satisfies(written -> assertThat(written.getPayload()).as("guardrail sent").doesNotContain("guardrail-1"));
+            });
+        }
+
+        /**
+         * The internal flow this branch republishes is empty, so there is nothing a module could refuse — and the V2
+         * definition it restores is not what it hands the gateways, so the broad question is not this write's either.
+         */
+        @Test
+        void should_not_refuse_a_rollback_a_validator_refuses_the_definition_of() throws JsonProcessingException {
+            apiCrudService.update(ApiAdapter.INSTANCE.toCoreModel(apiV4().build()));
+            givenTheStoredApiRuns(guardrails("guardrail-1"));
+            givenTheGatewaysRun(EventType.PUBLISH_API);
+            var event = givenAV2Revision();
+            givenEveryValidatorRefuses();
+
+            useCase.execute(new RollbackApiUseCase.Input(API_ID, event.getId(), AUDIT_INFO));
+
+            assertSoftly(softly -> {
+                softly
+                    .assertThat(apiCrudService.get(API_ID).getApiDefinitionHttpV4())
+                    .as("v4 definition of the stored API, gone with the rollback")
+                    .isNull();
+                softly.assertThat(eventCrudService.storage()).as("events written").hasSize(1);
+            });
+        }
+
+        private Event givenAV2Revision() throws JsonProcessingException {
+            var revision = io.gravitee.definition.model.Api.builder()
+                .id(API_ID)
+                .name("api-previous-name")
+                .version("api-previous-version")
+                .definitionVersion(DefinitionVersion.V2)
+                .proxy(
+                    io.gravitee.definition.model.Proxy.builder()
+                        .virtualHosts(List.of(new io.gravitee.definition.model.VirtualHost("/api-previous-path")))
+                        .groups(
+                            Set.of(
+                                EndpointGroup.builder()
+                                    .name("default-endpoint")
+                                    .endpoints(Set.of(Endpoint.builder().target("https://api.gravitee.io/echo-v2").build()))
+                                    .build()
+                            )
+                        )
+                        .build()
+                )
+                .plans(Map.of())
+                .flows(List.of())
+                .flowMode(FlowMode.BEST_MATCH)
+                .build();
+            var event = Event.builder()
+                .id("rollback-event-id")
+                .type(EventType.PUBLISH_API)
+                .environments(Set.of(ENVIRONMENT_ID))
+                .payload(
+                    GraviteeJacksonMapper.getInstance().writeValueAsString(
+                        Api.builder()
+                            .id(API_ID)
+                            .name(revision.getName())
+                            .version(revision.getVersion())
+                            .definitionVersion(DefinitionVersion.V2)
+                            .definition(GraviteeJacksonMapper.getInstance().writeValueAsString(revision))
+                            .build()
+                    )
+                )
+                .build();
+            eventQueryService.initWith(List.of(event));
+            return event;
+        }
 
         @Test
         void should_rollback_api() throws JsonProcessingException {
@@ -1008,7 +1202,7 @@ class RollbackApiUseCaseTest {
             eventQueryService.initWith(List.of(event));
 
             // When
-            useCase.execute(new RollbackApiUseCase.Input(event.getId(), AUDIT_INFO));
+            useCase.execute(new RollbackApiUseCase.Input(API_ID, event.getId(), AUDIT_INFO));
 
             // Then
             var rolledBackApi = apiCrudService.get(existingV4Api.getId());
@@ -1016,7 +1210,10 @@ class RollbackApiUseCaseTest {
                 softly.assertThat(rolledBackApi.getDefinitionVersion()).isEqualTo(DefinitionVersion.V2);
                 softly.assertThat(rolledBackApi.getName()).isEqualTo("api-previous-name");
                 softly.assertThat(rolledBackApi.getVersion()).isEqualTo("api-previous-version");
-                softly.assertThat(rolledBackApi.getUpdatedAt()).isEqualTo(INSTANT_NOW.atZone(ZoneId.systemDefault()));
+                softly
+                    .assertThat(rolledBackApi.getUpdatedAt())
+                    .as("update date, moved past the one of the definition write by the internal flow write")
+                    .isEqualTo(INSTANT_NOW.plusMillis(1).atZone(ZoneId.systemDefault()));
             });
 
             var apiDefinition = rolledBackApi.getApiDefinition();
@@ -1128,7 +1325,7 @@ class RollbackApiUseCaseTest {
             eventQueryService.initWith(List.of(event));
 
             // When
-            useCase.execute(new RollbackApiUseCase.Input(event.getId(), AUDIT_INFO));
+            useCase.execute(new RollbackApiUseCase.Input(API_ID, event.getId(), AUDIT_INFO));
 
             // Then
             var rolledBackApi = apiCrudService.get(existingV4Api.getId());
@@ -1136,7 +1333,10 @@ class RollbackApiUseCaseTest {
                 softly.assertThat(rolledBackApi.getDefinitionVersion()).isEqualTo(DefinitionVersion.V2);
                 softly.assertThat(rolledBackApi.getName()).isEqualTo("api-previous-name");
                 softly.assertThat(rolledBackApi.getVersion()).isEqualTo("api-previous-version");
-                softly.assertThat(rolledBackApi.getUpdatedAt()).isEqualTo(INSTANT_NOW.atZone(ZoneId.systemDefault()));
+                softly
+                    .assertThat(rolledBackApi.getUpdatedAt())
+                    .as("update date, moved past the one of the definition write by the internal flow write")
+                    .isEqualTo(INSTANT_NOW.plusMillis(1).atZone(ZoneId.systemDefault()));
             });
 
             var apiDefinition = rolledBackApi.getApiDefinition();
@@ -1229,7 +1429,7 @@ class RollbackApiUseCaseTest {
             eventQueryService.initWith(List.of(event));
 
             // When
-            useCase.execute(new RollbackApiUseCase.Input(event.getId(), AUDIT_INFO));
+            useCase.execute(new RollbackApiUseCase.Input(API_ID, event.getId(), AUDIT_INFO));
 
             // Then
             var rolledBackApi = apiCrudService.get(existingV4Api.getId());
@@ -1237,7 +1437,10 @@ class RollbackApiUseCaseTest {
                 softly.assertThat(rolledBackApi.getDefinitionVersion()).isEqualTo(DefinitionVersion.V2);
                 softly.assertThat(rolledBackApi.getName()).isEqualTo("api-previous-name");
                 softly.assertThat(rolledBackApi.getVersion()).isEqualTo("api-previous-version");
-                softly.assertThat(rolledBackApi.getUpdatedAt()).isEqualTo(INSTANT_NOW.atZone(ZoneId.systemDefault()));
+                softly
+                    .assertThat(rolledBackApi.getUpdatedAt())
+                    .as("update date, moved past the one of the definition write by the internal flow write")
+                    .isEqualTo(INSTANT_NOW.plusMillis(1).atZone(ZoneId.systemDefault()));
             });
 
             var apiDefinition = rolledBackApi.getApiDefinition();
@@ -1354,7 +1557,7 @@ class RollbackApiUseCaseTest {
             eventQueryService.initWith(List.of(event));
 
             // When
-            useCase.execute(new RollbackApiUseCase.Input(event.getId(), AUDIT_INFO));
+            useCase.execute(new RollbackApiUseCase.Input(API_ID, event.getId(), AUDIT_INFO));
 
             // Then
             var rolledBackApi = apiCrudService.get(existingV4Api.getId());
@@ -1362,7 +1565,10 @@ class RollbackApiUseCaseTest {
                 softly.assertThat(rolledBackApi.getDefinitionVersion()).isEqualTo(DefinitionVersion.V2);
                 softly.assertThat(rolledBackApi.getName()).isEqualTo("api-previous-name");
                 softly.assertThat(rolledBackApi.getVersion()).isEqualTo("api-previous-version");
-                softly.assertThat(rolledBackApi.getUpdatedAt()).isEqualTo(INSTANT_NOW.atZone(ZoneId.systemDefault()));
+                softly
+                    .assertThat(rolledBackApi.getUpdatedAt())
+                    .as("update date, moved past the one of the definition write by the internal flow write")
+                    .isEqualTo(INSTANT_NOW.plusMillis(1).atZone(ZoneId.systemDefault()));
             });
 
             var apiDefinition = rolledBackApi.getApiDefinition();
@@ -1479,7 +1685,7 @@ class RollbackApiUseCaseTest {
             eventQueryService.initWith(List.of(event));
 
             // When
-            var throwable = catchThrowable(() -> useCase.execute(new RollbackApiUseCase.Input(event.getId(), AUDIT_INFO)));
+            var throwable = catchThrowable(() -> useCase.execute(new RollbackApiUseCase.Input(API_ID, event.getId(), AUDIT_INFO)));
 
             // Then: the rollback is refused and the message names the plans that were removed
             // ValidationDomainException maps to a 400 - a deleted plan is a normal user-correctable condition,
@@ -1562,7 +1768,7 @@ class RollbackApiUseCaseTest {
             eventQueryService.initWith(List.of(event));
 
             // When
-            useCase.execute(new RollbackApiUseCase.Input(event.getId(), AUDIT_INFO));
+            useCase.execute(new RollbackApiUseCase.Input(API_ID, event.getId(), AUDIT_INFO));
 
             // Then
             assertThat(indexer.storage()).hasSize(1);
@@ -1620,6 +1826,419 @@ class RollbackApiUseCaseTest {
                     ""
                 )
             );
+    }
+
+    /**
+     * A rollback restores the internal flow, which is where the Guardrails an API runs live. Two things must follow
+     * it: the index that answers "which APIs run this Guardrail?", and the gateways — a Guardrail applies as soon as it
+     * is written, so a rollback that takes one away must take it away from what they run too.
+     */
+    @Nested
+    class RestoringTheGuardrails {
+
+        @Test
+        void should_restore_the_guardrails_the_revision_ran_in_the_index() throws JsonProcessingException {
+            var event = givenARevisionRunning(guardrails("guardrail-1"));
+            givenTheApiUpdateKeepsTheStoredDefinition();
+
+            useCase.execute(new RollbackApiUseCase.Input(API_ID, event.getId(), AUDIT_INFO));
+
+            assertSoftly(softly -> {
+                softly
+                    .assertThat(apiCrudService.get(API_ID).getApiDefinitionHttpV4().getInternalFlow())
+                    .as("internal flow of the stored definition")
+                    .isEqualTo(guardrails("guardrail-1"));
+                softly.assertThat(apisRunning("guardrail-1")).as("APIs the index answers for guardrail-1").containsExactly(API_ID);
+            });
+        }
+
+        @Test
+        void should_empty_the_index_when_the_revision_ran_no_guardrail() throws JsonProcessingException {
+            givenTheStoredApiRuns(guardrails("guardrail-1"));
+            var event = givenARevisionRunning(null);
+            givenTheApiUpdateKeepsTheStoredDefinition();
+
+            useCase.execute(new RollbackApiUseCase.Input(API_ID, event.getId(), AUDIT_INFO));
+
+            assertSoftly(softly -> {
+                softly
+                    .assertThat(apiCrudService.get(API_ID).getApiDefinitionHttpV4().getInternalFlow())
+                    .as("internal flow of the stored definition")
+                    .isNull();
+                softly.assertThat(apisRunning("guardrail-1")).as("APIs the index answers for guardrail-1").isEmpty();
+            });
+        }
+
+        /**
+         * The same guard as a Guardrail write: what the gateways are given is their own deployment with the internal
+         * flow replaced, so a plan the rollback restores in the store does not reach them before its publisher
+         * deploys the API.
+         */
+        @Test
+        void should_send_the_restored_internal_flow_to_the_gateways_and_nothing_else() throws JsonProcessingException {
+            var event = givenARevisionRunning(guardrails("guardrail-1"));
+            givenTheGatewaysRun(EventType.PUBLISH_API);
+            givenTheApiUpdateKeepsTheStoredDefinition();
+
+            useCase.execute(new RollbackApiUseCase.Input(API_ID, event.getId(), AUDIT_INFO));
+
+            assertThat(eventCrudService.storage())
+                .as("events written")
+                .singleElement()
+                .satisfies(written ->
+                    assertSoftly(softly -> {
+                        softly.assertThat(written.getType()).as("event type").isEqualTo(EventType.PUBLISH_API);
+                        softly.assertThat(written.getPayload()).as("guardrail sent").contains("guardrail-1");
+                        softly.assertThat(written.getPayload()).as("plan of the deployment kept").contains("plan-deployed");
+                        softly.assertThat(written.getPayload()).as("plan saved without being deployed").doesNotContain("plan-saved");
+                    })
+                );
+        }
+
+        /**
+         * A gateway ignores an event of the deployment number it runs, so the restored internal flow is sent under the
+         * next one — here the first, the deployment the gateways run carrying none.
+         */
+        @Test
+        void should_send_the_restored_internal_flow_under_a_new_deployment_number() throws JsonProcessingException {
+            var event = givenARevisionRunning(guardrails("guardrail-1"));
+            givenTheGatewaysRun(EventType.PUBLISH_API);
+            givenTheApiUpdateKeepsTheStoredDefinition();
+
+            useCase.execute(new RollbackApiUseCase.Input(API_ID, event.getId(), AUDIT_INFO));
+
+            assertThat(eventCrudService.storage())
+                .as("events written")
+                .singleElement()
+                .satisfies(written ->
+                    assertThat(written.getProperties()).as("event properties").containsEntry(Event.EventProperties.DEPLOYMENT_NUMBER, "1")
+                );
+        }
+
+        @Test
+        void should_send_nothing_for_an_api_the_gateways_do_not_run() throws JsonProcessingException {
+            var event = givenARevisionRunning(guardrails("guardrail-1"));
+            givenTheApiUpdateKeepsTheStoredDefinition();
+
+            useCase.execute(new RollbackApiUseCase.Input(API_ID, event.getId(), AUDIT_INFO));
+
+            assertSoftly(softly -> {
+                softly.assertThat(eventCrudService.storage()).as("events written").isEmpty();
+                softly
+                    .assertThat(apiCrudService.get(API_ID).getApiDefinitionHttpV4().getInternalFlow())
+                    .as("internal flow of the stored definition")
+                    .isEqualTo(guardrails("guardrail-1"));
+            });
+        }
+
+        @Test
+        void should_send_nothing_for_a_stopped_api() throws JsonProcessingException {
+            var event = givenARevisionRunning(guardrails("guardrail-1"));
+            givenTheGatewaysRun(EventType.STOP_API);
+            givenTheApiUpdateKeepsTheStoredDefinition();
+
+            useCase.execute(new RollbackApiUseCase.Input(API_ID, event.getId(), AUDIT_INFO));
+
+            assertThat(eventCrudService.storage()).as("events written, a stopped API being restarted by none").isEmpty();
+        }
+
+        /** What the gateways run is read before anything is written, so a deployment that cannot be read stops it all. */
+        @Test
+        void should_write_nothing_when_the_deployment_the_gateways_run_cannot_be_read() throws JsonProcessingException {
+            var event = givenARevisionRunning(guardrails("guardrail-1"));
+            givenTheGatewaysRunAnUnreadableDeployment();
+
+            var throwable = catchThrowable(() -> useCase.execute(new RollbackApiUseCase.Input(API_ID, event.getId(), AUDIT_INFO)));
+
+            assertSoftly(softly -> {
+                softly.assertThat(throwable).isInstanceOf(TechnicalDomainException.class);
+                softly.assertThat(apiCrudService.get(API_ID).getName()).as("name of the stored API").isEqualTo("api-name");
+                softly.assertThat(eventCrudService.storage()).as("events written").isEmpty();
+            });
+            verifyNoInteractions(delegateApiService);
+        }
+
+        /**
+         * Another writer moving the API between the rollback's two writes: the rollback answers so rather than
+         * reporting a success that lost the Guardrails it restored.
+         */
+        @Test
+        void should_fail_a_rollback_whose_internal_flow_another_writer_got_ahead_of() throws JsonProcessingException {
+            var event = givenARevisionRunning(guardrails("guardrail-1"));
+            givenTheApiUpdateKeepsTheStoredDefinition();
+            definitions.beforeNextReplace = () -> {
+                var stored = apiCrudService.get(API_ID);
+                stored.setUpdatedAt(INSTANT_NOW.plusSeconds(60).atZone(ZoneId.systemDefault()));
+                apiCrudService.update(stored);
+            };
+
+            var throwable = catchThrowable(() -> useCase.execute(new RollbackApiUseCase.Input(API_ID, event.getId(), AUDIT_INFO)));
+
+            assertSoftly(softly -> {
+                softly.assertThat(throwable).isInstanceOf(ConflictDomainException.class);
+                softly.assertThat(eventCrudService.storage()).as("events written").isEmpty();
+            });
+        }
+    }
+
+    private void givenTheGatewaysRunAnUnreadableDeployment() {
+        deployments.initWith(
+            List.of(
+                Event.builder()
+                    .id("latest-event-id")
+                    .type(EventType.PUBLISH_API)
+                    .environments(Set.of(ENVIRONMENT_ID))
+                    .properties(new java.util.EnumMap<>(Map.of(Event.EventProperties.API_ID, API_ID)))
+                    .payload("not a deployment")
+                    .build()
+            )
+        );
+    }
+
+    /**
+     * Of the definition it restores, a rollback hands the gateways the internal flow and that alone, so the internal
+     * flow is what the modules judge, before anything is written: a revision running a Guardrail that has been
+     * undeployed or deleted since is one the gateways would answer with their fail-closed check.
+     */
+    @Nested
+    class ValidatingTheRestoredInternalFlow {
+
+        @Test
+        void should_validate_the_internal_flow_the_rollback_restores() throws JsonProcessingException {
+            var event = givenARevisionRunning(guardrails("guardrail-1"));
+            givenTheApiUpdateKeepsTheStoredDefinition();
+
+            useCase.execute(new RollbackApiUseCase.Input(API_ID, event.getId(), AUDIT_INFO));
+
+            var validated = ArgumentCaptor.forClass(io.gravitee.apim.core.api.model.Api.class);
+            verify(apiDeploymentValidator).validateInternalFlowDeployable(validated.capture());
+            assertSoftly(softly -> {
+                softly.assertThat(validated.getValue().getId()).as("API validated").isEqualTo(API_ID);
+                softly
+                    .assertThat(validated.getValue().getApiDefinitionHttpV4().getInternalFlow())
+                    .as("internal flow of the validated definition")
+                    .isEqualTo(guardrails("guardrail-1"));
+            });
+        }
+
+        @Test
+        void should_refuse_a_rollback_a_module_refuses_the_internal_flow_of_and_write_nothing() throws JsonProcessingException {
+            var event = givenARevisionRunning(guardrails("guardrail-1"));
+            givenTheGatewaysRun(EventType.PUBLISH_API);
+            doThrow(new ApiNotDeployableException("Guardrail 'guardrail-1' is not deployed"))
+                .when(apiDeploymentValidator)
+                .validateInternalFlowDeployable(any());
+
+            var throwable = catchThrowable(() -> useCase.execute(new RollbackApiUseCase.Input(API_ID, event.getId(), AUDIT_INFO)));
+
+            var stored = apiCrudService.get(API_ID);
+            assertSoftly(softly -> {
+                softly.assertThat(throwable).isInstanceOf(ApiNotDeployableException.class).hasMessageContaining("guardrail-1");
+                softly.assertThat(stored.getName()).as("name of the stored API").isEqualTo("api-name");
+                softly.assertThat(stored.getApiDefinitionHttpV4().getInternalFlow()).as("internal flow of the stored definition").isNull();
+                softly.assertThat(apisRunning("guardrail-1")).as("APIs the index answers for guardrail-1").isEmpty();
+                softly.assertThat(eventCrudService.storage()).as("events written").isEmpty();
+                softly.assertThat(auditCrudService.storage()).as("audits written").isEmpty();
+                softly.assertThat(indexer.storage()).as("search entries written").isEmpty();
+            });
+            verifyNoInteractions(delegateApiService);
+        }
+
+        /**
+         * The broad question is the deploy's, and asking it here would refuse a rollback over a part of the definition
+         * this write does not republish — a cluster the gateways cannot resolve, which an API is allowed to keep until
+         * someone starts it.
+         */
+        @Test
+        void should_not_refuse_a_rollback_over_the_rest_of_the_definition() throws JsonProcessingException {
+            var event = givenARevisionRunning(guardrails("guardrail-1"));
+            givenTheApiUpdateKeepsTheStoredDefinition();
+            doThrow(new ApiNotDeployableException("bound virtual cluster is not deployed"))
+                .when(apiDeploymentValidator)
+                .validateDeployable(any());
+
+            useCase.execute(new RollbackApiUseCase.Input(API_ID, event.getId(), AUDIT_INFO));
+
+            assertThat(apiCrudService.get(API_ID).getApiDefinitionHttpV4().getInternalFlow())
+                .as("internal flow of the stored definition")
+                .isEqualTo(guardrails("guardrail-1"));
+        }
+
+        /**
+         * The native branch republishes nothing at all — the restored definition reaches the gateways when its
+         * publisher deploys the API, which is where the gate already is.
+         */
+        @Test
+        void should_not_refuse_a_native_rollback_a_validator_refuses_the_definition_of() throws JsonProcessingException {
+            var event = givenANativeRevision();
+            givenEveryValidatorRefuses();
+
+            useCase.execute(new RollbackApiUseCase.Input(API_ID, event.getId(), AUDIT_INFO));
+
+            assertSoftly(softly -> {
+                softly
+                    .assertThat(apiCrudService.get(API_ID).getApiDefinitionNativeV4().getTags())
+                    .as("tags of the stored definition, the revision's")
+                    .containsExactly("deployed-tag");
+                softly.assertThat(eventCrudService.storage()).as("events written, the native branch republishing nothing").isEmpty();
+            });
+        }
+
+        /** A native deployment to roll back to, whose definition drifted from the stored one. */
+        private Event givenANativeRevision() throws JsonProcessingException {
+            apiCrudService.initWith(
+                List.of(
+                    ApiFixtures.aNativeApi()
+                        .toBuilder()
+                        .id(API_ID)
+                        .environmentId(ENVIRONMENT_ID)
+                        .apiDefinitionNativeV4(ApiDefinitionFixtures.aNativeApiV4(API_ID).toBuilder().tags(Set.of("drifted-tag")).build())
+                        .build()
+                )
+            );
+            var revision = ApiDefinitionFixtures.aNativeApiV4(API_ID).toBuilder().tags(Set.of("deployed-tag")).build();
+            var event = Event.builder()
+                .id("event-id")
+                .type(EventType.PUBLISH_API)
+                .environments(Set.of(ENVIRONMENT_ID))
+                .payload(
+                    GraviteeJacksonMapper.getInstance().writeValueAsString(
+                        Api.builder()
+                            .id(API_ID)
+                            .name(revision.getName())
+                            .version(revision.getApiVersion())
+                            .definitionVersion(DefinitionVersion.V4)
+                            .type(ApiType.NATIVE)
+                            .definition(GraviteeJacksonMapper.getInstance().writeValueAsString(revision))
+                            .build()
+                    )
+                )
+                .build();
+            eventQueryService.initWith(List.of(event));
+            return event;
+        }
+    }
+
+    /** The deployment to roll back to, which ran {@code internalFlow}. */
+    private Event givenARevisionRunning(io.gravitee.definition.model.v4.flow.Flow internalFlow) throws JsonProcessingException {
+        var revision = io.gravitee.definition.model.v4.Api.builder()
+            .id(API_ID)
+            .name("api-previous-name")
+            .apiVersion("api-previous-version")
+            .definitionVersion(DefinitionVersion.V4)
+            .internalFlow(internalFlow)
+            .build();
+        var event = Event.builder()
+            .id("event-id")
+            .type(EventType.PUBLISH_API)
+            .environments(Set.of(ENVIRONMENT_ID))
+            .payload(
+                GraviteeJacksonMapper.getInstance().writeValueAsString(
+                    Api.builder()
+                        .id(API_ID)
+                        .name(revision.getName())
+                        .version(revision.getApiVersion())
+                        .definitionVersion(DefinitionVersion.V4)
+                        .definition(GraviteeJacksonMapper.getInstance().writeValueAsString(revision))
+                        .build()
+                )
+            )
+            .build();
+        eventQueryService.initWith(List.of(event));
+        return event;
+    }
+
+    /**
+     * Both questions of the SPI refused, as a module whose Guardrail is gone answers them: a branch that asks neither
+     * rolls back all the same.
+     */
+    private void givenEveryValidatorRefuses() {
+        var refusal = new ApiNotDeployableException("Guardrail 'guardrail-1' is not deployed");
+        doThrow(refusal).when(apiDeploymentValidator).validateDeployable(any());
+        doThrow(refusal).when(apiDeploymentValidator).validateInternalFlowDeployable(any());
+    }
+
+    /**
+     * The v4 update path takes the internal flow from the API as stored rather than from the payload it is handed, so
+     * the double does what the real one does: it keeps the stored definition and advances the date.
+     */
+    private void givenTheApiUpdateKeepsTheStoredDefinition() {
+        when(delegateApiService.update(any(), eq(API_ID), any(), eq(false), eq(USER_ID))).thenAnswer(invocation -> {
+            var stored = apiCrudService.get(API_ID);
+            stored.setUpdatedAt(INSTANT_NOW.atZone(ZoneId.systemDefault()));
+            apiCrudService.update(stored);
+            return ApiModelFixtures.aModelHttpApiV4().toBuilder().id(API_ID).build();
+        });
+    }
+
+    private static io.gravitee.definition.model.v4.flow.Flow guardrails(String... guardrailIds) {
+        return io.gravitee.definition.model.v4.flow.Flow.builder()
+            .request(
+                java.util.Arrays.stream(guardrailIds)
+                    .map(id -> GuardrailSteps.of(id, id))
+                    .toList()
+            )
+            .build();
+    }
+
+    private void givenTheStoredApiRuns(io.gravitee.definition.model.v4.flow.Flow internalFlow) {
+        var stored = apiCrudService.get(API_ID);
+        stored.getApiDefinitionHttpV4().setInternalFlow(internalFlow);
+        apiCrudService.update(stored);
+    }
+
+    /** What the gateways are running: a deployment holding a plan the store does not have any more. */
+    private void givenTheGatewaysRun(EventType type) throws JsonProcessingException {
+        var deployed = io.gravitee.definition.model.v4.Api.builder()
+            .id(API_ID)
+            .name("api-name")
+            .apiVersion("1.0.0")
+            .definitionVersion(DefinitionVersion.V4)
+            .plans(
+                Map.of(
+                    "plan-deployed",
+                    io.gravitee.definition.model.v4.plan.Plan.builder()
+                        .id("plan-deployed")
+                        .name("Deployed plan")
+                        .mode(io.gravitee.definition.model.v4.plan.PlanMode.STANDARD)
+                        .status(PlanStatus.PUBLISHED)
+                        .security(io.gravitee.definition.model.v4.plan.PlanSecurity.builder().type("key-less").build())
+                        .build()
+                )
+            )
+            .build();
+        deployments.initWith(
+            List.of(
+                Event.builder()
+                    .id("latest-event-id")
+                    .type(type)
+                    // The deployment is read for the environment of the caller, as both stores scope it.
+                    .environments(Set.of(ENVIRONMENT_ID))
+                    .properties(new java.util.EnumMap<>(Map.of(Event.EventProperties.API_ID, API_ID)))
+                    .payload(
+                        GraviteeJacksonMapper.getInstance().writeValueAsString(
+                            Api.builder()
+                                .id(API_ID)
+                                .name(deployed.getName())
+                                .definitionVersion(DefinitionVersion.V4)
+                                .definition(GraviteeJacksonMapper.getInstance().writeValueAsString(deployed))
+                                .build()
+                        )
+                    )
+                    .build()
+            )
+        );
+    }
+
+    private List<String> apisRunning(String guardrailId) {
+        return apiQueryService
+            .search(
+                io.gravitee.apim.core.api.model.ApiSearchCriteria.builder().guardrail(guardrailId).build(),
+                null,
+                io.gravitee.apim.core.api.model.ApiFieldFilter.builder().build()
+            )
+            .map(io.gravitee.apim.core.api.model.Api::getId)
+            .toList();
     }
 
     private Api.ApiBuilder apiV4() {

@@ -34,6 +34,7 @@ import io.gravitee.apim.core.cluster.exception.ClusterBindingNotAllowedException
 import io.gravitee.apim.core.validation.Validator;
 import io.gravitee.apim.rest.api.automation.helpers.SharedPolicyGroupIdHelper;
 import io.gravitee.apim.rest.api.automation.model.ApiV4State;
+import io.gravitee.apim.rest.api.automation.model.FlowMode;
 import io.gravitee.apim.rest.api.automation.resource.base.AbstractResourceTest;
 import io.gravitee.definition.model.v4.analytics.tracing.MaskingType;
 import io.gravitee.definition.model.v4.flow.Flow;
@@ -45,6 +46,7 @@ import io.gravitee.rest.api.service.common.HRIDToUUID;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.client.Entity;
 import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.Response;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Predicate;
@@ -194,7 +196,9 @@ class ApisResourceTest extends AbstractResourceTest {
             return Api.builder()
                 .id("api-id")
                 .environmentId(ENVIRONMENT)
-                .originContext(new OriginContext.Kubernetes(OriginContext.Kubernetes.Mode.FULLY_MANAGED))
+                .originContext(
+                    new OriginContext.Kubernetes(OriginContext.Kubernetes.Mode.FULLY_MANAGED, OriginContext.Origin.KUBERNETES.name())
+                )
                 .build();
         }
 
@@ -266,6 +270,87 @@ class ApisResourceTest extends AbstractResourceTest {
             SoftAssertions.assertSoftly(soft -> {
                 soft.assertThat(state.getHrid()).isEqualTo("api-hrid");
             });
+        }
+
+        @ParameterizedTest
+        @ValueSource(booleans = { false, true })
+        void should_read_a_hyphenated_flow_mode(boolean dryRun) {
+            when(validateApiCRDDomainService.validateAndSanitize(any(ValidateApiCRDDomainService.Input.class))).thenAnswer(call ->
+                Validator.Result.ofValue(call.getArgument(0))
+            );
+
+            var state = expectEntity("api-with-hyphenated-flow-mode.json", dryRun, false);
+
+            assertThat(state.getFlowExecution().getMode()).isEqualTo(FlowMode.BEST_MATCH);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = { "best-match", "BEST-MATCH", "Best-Match", "best_match" })
+        void should_read_every_spelling_of_best_match_gko_4_11_accepted(String mode) {
+            try (
+                var response = rootTarget()
+                    .queryParam("dryRun", false)
+                    .request()
+                    .accept(MediaType.APPLICATION_JSON_TYPE)
+                    .put(Entity.json(readJSON("api-with-hyphenated-flow-mode.json").replace("best-match", mode)))
+            ) {
+                assertThat(response.getStatus()).isEqualTo(200);
+                assertThat(response.readEntity(ApiV4State.class).getFlowExecution().getMode()).isEqualTo(FlowMode.BEST_MATCH);
+            }
+        }
+
+        @Test
+        void should_reject_an_unknown_flow_mode() {
+            try (
+                var response = rootTarget()
+                    .queryParam("dryRun", false)
+                    .request()
+                    .accept(MediaType.APPLICATION_JSON_TYPE)
+                    .put(Entity.json(readJSON("api-with-hyphenated-flow-mode.json").replace("best-match", "best match")))
+            ) {
+                assertThat(response.getStatus()).isEqualTo(400);
+                assertThat(response.readEntity(String.class)).doesNotContain("io.gravitee");
+            }
+        }
+
+        @Test
+        void should_reject_a_flow_mode_that_is_not_a_string() {
+            try (
+                var response = rootTarget()
+                    .queryParam("dryRun", false)
+                    .request()
+                    .accept(MediaType.APPLICATION_JSON_TYPE)
+                    .put(Entity.json(readJSON("api-with-hyphenated-flow-mode.json").replace("\"best-match\"", "{}")))
+            ) {
+                assertThat(response.getStatus()).isEqualTo(400);
+                assertThat(response.readEntity(String.class)).doesNotContain("NullPointerException").doesNotContain("io.gravitee");
+            }
+        }
+
+        @ParameterizedTest
+        @ValueSource(ints = { 257, 4000 })
+        void should_accept_a_step_description_up_to_4000_characters(int length) {
+            try (var response = putWithStepDescription(length)) {
+                assertThat(response.getStatus()).isEqualTo(200);
+            }
+        }
+
+        @Test
+        void should_reject_a_step_description_over_4000_characters() {
+            try (var response = putWithStepDescription(4001)) {
+                assertThat(response.getStatus()).isEqualTo(400);
+            }
+        }
+
+        private Response putWithStepDescription(int length) {
+            var flow = """
+                { "enabled": true, "request": [ { "enabled": true, "policy": "transform-headers", "description": "%s" } ] }
+                """.formatted("d".repeat(length));
+            return rootTarget()
+                .queryParam("dryRun", false)
+                .request()
+                .accept(MediaType.APPLICATION_JSON_TYPE)
+                .put(Entity.json(readJSON("api-with-hrid.json").replaceFirst("\"flows\": \\[]", "\"flows\": [" + flow + "]")));
         }
 
         @ParameterizedTest
@@ -385,6 +470,44 @@ class ApisResourceTest extends AbstractResourceTest {
                 soft.assertThat(spec.getFailover().getFailureCondition()).isEqualTo("{#response.status >= 500}");
                 soft.assertThat(spec.getFailover().isForceNextEndpointOnFailure()).isTrue();
             });
+        }
+
+        @Test
+        void should_resolve_page_parent_and_general_conditions_with_uuid() {
+            expectEntity("api-with-uuid-and-page-references.json", false, true);
+
+            var input = ArgumentCaptor.forClass(ImportApiCRDUseCase.Input.class);
+            verify(importApiCRDUseCase).execute(input.capture());
+            var spec = input.getValue().spec();
+            SoftAssertions.assertSoftly(soft -> {
+                soft.assertThat(spec.getPages().get("terms").getParentId()).isEqualTo("9a2b2c1e-3f4d-4e5f-8a6b-7c8d9e0f1a2b");
+                soft.assertThat(spec.getPlans().get("KEY_LESS").getGeneralConditions()).isEqualTo("4c5d6e7f-8a9b-4c0d-9e1f-2a3b4c5d6e7f");
+            });
+        }
+
+        @Test
+        void should_leave_an_unknown_parent_hrid_unresolved_with_uuid() {
+            try (
+                var response = rootTarget()
+                    .queryParam("dryRun", false)
+                    .queryParam("hridContainsUUID", true)
+                    .request()
+                    .accept(MediaType.APPLICATION_JSON_TYPE)
+                    .put(
+                        Entity.json(
+                            readJSON("api-with-uuid-and-page-references.json").replace(
+                                "\"parentHrid\": \"docs-folder\"",
+                                "\"parentHrid\": \"no-such-page\""
+                            )
+                        )
+                    )
+            ) {
+                assertThat(response.getStatus()).isEqualTo(200);
+            }
+
+            var input = ArgumentCaptor.forClass(ImportApiCRDUseCase.Input.class);
+            verify(importApiCRDUseCase).execute(input.capture());
+            assertThat(input.getValue().spec().getPages().get("terms").getParentId()).isNull();
         }
 
         @Test

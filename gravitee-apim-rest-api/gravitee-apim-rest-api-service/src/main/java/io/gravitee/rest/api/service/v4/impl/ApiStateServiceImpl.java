@@ -22,11 +22,15 @@ import static java.util.Collections.emptyMap;
 import static java.util.Collections.singleton;
 import static java.util.Comparator.comparing;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.gravitee.apim.core.api.model.property.EncryptedPropertyAuditMarker;
-import io.gravitee.apim.core.cluster.domain_service.ValidateApiClusterBindingService;
+import io.gravitee.apim.core.deployment.service_provider.ApiDeploymentGate;
+import io.gravitee.apim.core.event.model.DeploymentNumber;
 import io.gravitee.apim.core.utils.CollectionUtils;
+import io.gravitee.apim.infra.adapter.ApiAdapter;
 import io.gravitee.apim.infra.json.jackson.EncryptedPropertyAccessPatch;
 import io.gravitee.common.event.EventManager;
 import io.gravitee.definition.model.DefinitionVersion;
@@ -89,6 +93,8 @@ import org.springframework.stereotype.Component;
 @Component
 public class ApiStateServiceImpl implements ApiStateService {
 
+    private static final String INTERNAL_FLOW = "internalFlow";
+
     private final ApiSearchService apiSearchService;
     private final ApiRepository apiRepository;
     private final ApiMapper apiMapper;
@@ -106,7 +112,7 @@ public class ApiStateServiceImpl implements ApiStateService {
     private final SynchronizationService synchronizationService;
     private final EventManager eventManager;
     private final SearchEngineService searchEngineService;
-    private final ValidateApiClusterBindingService validateApiClusterBindingService;
+    private final ApiDeploymentGate deploymentValidator;
 
     public ApiStateServiceImpl(
         @Lazy final ApiSearchService apiSearchService,
@@ -126,7 +132,7 @@ public class ApiStateServiceImpl implements ApiStateService {
         final SynchronizationService synchronizationService,
         final EventManager eventManager,
         final SearchEngineService searchEngineService,
-        @Lazy final ValidateApiClusterBindingService validateApiClusterBindingService
+        final ApiDeploymentGate deploymentValidator
     ) {
         this.apiSearchService = apiSearchService;
         this.apiRepository = apiRepository;
@@ -145,7 +151,7 @@ public class ApiStateServiceImpl implements ApiStateService {
         this.synchronizationService = synchronizationService;
         this.eventManager = eventManager;
         this.searchEngineService = searchEngineService;
-        this.validateApiClusterBindingService = validateApiClusterBindingService;
+        this.deploymentValidator = deploymentValidator;
     }
 
     @Override
@@ -228,12 +234,7 @@ public class ApiStateServiceImpl implements ApiStateService {
             );
         }
 
-        validateApiClusterBindingService.validateDeployable(
-            apiToDeploy.getId(),
-            apiToDeploy.getEnvironmentId(),
-            apiToDeploy.getType(),
-            apiToDeploy.getDefinition()
-        );
+        validateDeployable(apiToDeploy);
 
         // FIXME: improvement: what about updating deployedAt only when the user trigger it manually ?
         this.updateDeploymentDate(apiFromDb);
@@ -322,6 +323,24 @@ public class ApiStateServiceImpl implements ApiStateService {
         Map<String, String> properties,
         ApiDeploymentEntity apiDeploymentEntity
     ) {
+        properties.put(Event.EventProperties.DEPLOYMENT_NUMBER.getValue(), latestDeploymentNumber(apiId).next().asProperty());
+
+        if (apiDeploymentEntity != null && StringUtils.isNotEmpty(apiDeploymentEntity.getDeploymentLabel())) {
+            properties.put(Event.EventProperties.DEPLOYMENT_LABEL.getValue(), apiDeploymentEntity.getDeploymentLabel());
+        }
+    }
+
+    /**
+     * Read from the latest event of the API rather than from its last published one, which a Guardrail change
+     * republished on a started API leaves behind. A start opens the next number: a gateway that missed the stop, the
+     * two falling within one synchronization, sees the start alone and takes it only under another number.
+     */
+    private DeploymentNumber deploymentNumberOf(EventType eventType, String apiId) {
+        var latest = latestDeploymentNumber(apiId);
+        return eventType == EventType.START_API ? latest.next() : latest;
+    }
+
+    private DeploymentNumber latestDeploymentNumber(String apiId) {
         EventCriteria criteria = EventCriteria.builder()
             .types(
                 Set.of(
@@ -334,19 +353,12 @@ public class ApiStateServiceImpl implements ApiStateService {
             .property(Event.EventProperties.API_ID.getValue(), apiId)
             .build();
 
-        String lastDeployNumber = eventLatestRepository
+        return eventLatestRepository
             .search(criteria, Event.EventProperties.API_ID, 0L, 1L)
             .stream()
             .findFirst()
-            .map(eventEntity -> eventEntity.getProperties().getOrDefault(Event.EventProperties.DEPLOYMENT_NUMBER.getValue(), "0"))
-            .orElse("0");
-
-        String newDeployNumber = Long.toString(Long.parseLong(lastDeployNumber) + 1);
-        properties.put(Event.EventProperties.DEPLOYMENT_NUMBER.getValue(), newDeployNumber);
-
-        if (apiDeploymentEntity != null && StringUtils.isNotEmpty(apiDeploymentEntity.getDeploymentLabel())) {
-            properties.put(Event.EventProperties.DEPLOYMENT_LABEL.getValue(), apiDeploymentEntity.getDeploymentLabel());
-        }
+            .map(eventEntity -> DeploymentNumber.of(eventEntity.getProperties().get(Event.EventProperties.DEPLOYMENT_NUMBER.getValue())))
+            .orElse(DeploymentNumber.NONE);
     }
 
     @Override
@@ -447,6 +459,10 @@ public class ApiStateServiceImpl implements ApiStateService {
         }
     }
 
+    private void validateDeployable(Api api) {
+        deploymentValidator.validateDeployable(ApiAdapter.INSTANCE.toCoreModel(api));
+    }
+
     private GenericApiEntity updateLifecycle(
         ExecutionContext executionContext,
         String apiId,
@@ -458,12 +474,7 @@ public class ApiStateServiceImpl implements ApiStateService {
             Api api = optApi.get();
 
             if (lifecycleState == LifecycleState.STARTED) {
-                validateApiClusterBindingService.validateDeployable(
-                    api.getId(),
-                    api.getEnvironmentId(),
-                    api.getType(),
-                    api.getDefinition()
-                );
+                validateDeployable(api);
             }
 
             Api previousApi = new Api(api);
@@ -496,7 +507,7 @@ public class ApiStateServiceImpl implements ApiStateService {
                     break;
             }
 
-            final GenericApiEntity deployedApi = deployLastPublishedAPI(executionContext, apiId, username, eventType);
+            final GenericApiEntity deployedApi = deployLastPublishedAPI(executionContext, apiId, username, eventType, api);
             if (deployedApi != null) {
                 return deployedApi;
             }
@@ -515,11 +526,17 @@ public class ApiStateServiceImpl implements ApiStateService {
      * @param apiId the API id
      * @param userId the user id
      * @param eventType the event type
+     * @param storedApi the API as stored, whose internal flow is the one republished
      * @return The persisted API or null
      * @throws TechnicalException if an exception occurs while saving the API
      */
-    private GenericApiEntity deployLastPublishedAPI(ExecutionContext executionContext, String apiId, String userId, EventType eventType)
-        throws TechnicalException {
+    private GenericApiEntity deployLastPublishedAPI(
+        ExecutionContext executionContext,
+        String apiId,
+        String userId,
+        EventType eventType,
+        Api storedApi
+    ) throws TechnicalException {
         final EventQuery query = new EventQuery();
         query.setApi(apiId);
         query.setTypes(singleton(EventType.PUBLISH_API));
@@ -540,17 +557,13 @@ public class ApiStateServiceImpl implements ApiStateService {
                 EventEntity event = optEvent.get();
                 JsonNode node = objectMapper.readTree(event.getPayload());
                 Api lastPublishedAPI = objectMapper.convertValue(node, Api.class);
+                lastPublishedAPI.setDefinition(withStoredInternalFlow(lastPublishedAPI, storedApi));
                 lastPublishedAPI.setLifecycleState(convert(eventType));
                 lastPublishedAPI.setUpdatedAt(new Date());
                 lastPublishedAPI.setDeployedAt(new Date());
                 Map<String, String> properties = new HashMap<>();
                 properties.put(Event.EventProperties.USER.getValue(), userId);
-                properties.put(
-                    Event.EventProperties.DEPLOYMENT_NUMBER.getValue(),
-                    Optional.ofNullable(event.getProperties())
-                        .map(p -> p.get(Event.EventProperties.DEPLOYMENT_NUMBER.getValue()))
-                        .orElse("0")
-                );
+                properties.put(Event.EventProperties.DEPLOYMENT_NUMBER.getValue(), deploymentNumberOf(eventType, apiId).asProperty());
                 // Clear useless field for history
                 lastPublishedAPI.setPicture(null);
 
@@ -576,6 +589,29 @@ public class ApiStateServiceImpl implements ApiStateService {
             log.error("An error occurs while trying to deploy last published API {}", apiId, e);
             throw new TechnicalException("An error occurs while trying to deploy last published API " + apiId, e);
         }
+    }
+
+    /**
+     * The published definition with the internal flow of the stored one. The internal flow reaches the gateways as
+     * soon as it is written, without a deployment, so the last published definition may predate it: republishing that
+     * one as it is would bring back a Guardrail turned off since, or drop one turned on.
+     */
+    private String withStoredInternalFlow(Api published, Api stored) throws JsonProcessingException {
+        if (
+            published.getDefinitionVersion() != DefinitionVersion.V4 || published.getDefinition() == null || stored.getDefinition() == null
+        ) {
+            return published.getDefinition();
+        }
+        if (!(objectMapper.readTree(published.getDefinition()) instanceof ObjectNode definition)) {
+            return published.getDefinition();
+        }
+        JsonNode storedInternalFlow = objectMapper.readTree(stored.getDefinition()).get(INTERNAL_FLOW);
+        if (storedInternalFlow == null || storedInternalFlow.isNull()) {
+            definition.remove(INTERNAL_FLOW);
+        } else {
+            definition.set(INTERNAL_FLOW, storedInternalFlow);
+        }
+        return objectMapper.writeValueAsString(definition);
     }
 
     private LifecycleState convert(EventType eventType) {

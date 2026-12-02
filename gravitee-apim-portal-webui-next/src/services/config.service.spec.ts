@@ -15,6 +15,7 @@
  */
 import { HttpClientTestingModule, HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
+import { firstValueFrom } from 'rxjs';
 
 import { ConfigService } from './config.service';
 import { ConfigurationPortal } from '../entities/configuration/configuration-portal';
@@ -33,6 +34,8 @@ describe('ConfigService', () => {
     httpTestingController = TestBed.inject(HttpTestingController);
   });
 
+  afterEach(() => httpTestingController.verify());
+
   describe('initBaseURL', () => {
     it('should call base url without enforced env id', done => {
       const configJson = {
@@ -42,6 +45,7 @@ describe('ConfigService', () => {
       const configBootstrap = {
         ...configJson,
         environmentId: 'DEFAULT',
+        portalId: 'default-portal',
       };
 
       service.initBaseURL().subscribe(baseUrl => {
@@ -50,7 +54,7 @@ describe('ConfigService', () => {
       });
 
       httpTestingController.expectOne('./assets/config.json').flush(configJson);
-      httpTestingController.expectOne('http://localhost:8083/portal/ui/bootstrap').flush(configBootstrap);
+      httpTestingController.expectOne('http://localhost:8083/portal/ui/bootstrap?host=localhost').flush(configBootstrap);
     });
 
     it('should call base url with enforced env id in baseURL', done => {
@@ -61,6 +65,7 @@ describe('ConfigService', () => {
       const configBootstrap = {
         baseURL: 'http://localhost:8083/portal',
         environmentId: 'DEFAULT',
+        portalId: 'default-portal',
       };
 
       service.initBaseURL().subscribe(baseUrl => {
@@ -69,7 +74,9 @@ describe('ConfigService', () => {
       });
 
       httpTestingController.expectOne('./assets/config.json').flush(configJson);
-      httpTestingController.expectOne('http://localhost:8083/portal/ui/bootstrap?environmentId=DEFAULT').flush(configBootstrap);
+      httpTestingController
+        .expectOne('http://localhost:8083/portal/ui/bootstrap?environmentId=DEFAULT&host=localhost')
+        .flush(configBootstrap);
     });
 
     it('should call base url with enforced env id in environmentId', done => {
@@ -81,6 +88,7 @@ describe('ConfigService', () => {
       const configBootstrap = {
         baseURL: 'http://localhost:8083/portal',
         environmentId: 'DEFAULT',
+        portalId: 'default-portal',
       };
 
       service.initBaseURL().subscribe(baseUrl => {
@@ -89,7 +97,197 @@ describe('ConfigService', () => {
       });
 
       httpTestingController.expectOne('./assets/config.json').flush(configJson);
-      httpTestingController.expectOne('http://localhost:8083/portal/ui/bootstrap?environmentId=DEFAULT').flush(configBootstrap);
+      httpTestingController
+        .expectOne('http://localhost:8083/portal/ui/bootstrap?environmentId=DEFAULT&host=localhost')
+        .flush(configBootstrap);
+    });
+  });
+
+  describe('portal context', () => {
+    const bootstrapUrl = 'https://api.example.com/portal/ui/bootstrap?environmentId=OTHER&host=localhost';
+    const environmentBaseURL = 'https://resolved.example.com/portal/environments/OTHER';
+
+    it('rejects portalBaseURL access before bootstrap resolves the portal', () => {
+      expect(() => service.portalBaseURL).toThrow('Portal ID is required');
+    });
+
+    it.each([
+      {
+        bootstrapPortalId: 'bootstrap-portal',
+        expectedPortalId: 'bootstrap-portal',
+        expectedPortalBaseURL: 'https://resolved.example.com/portal/environments/OTHER/portal/bootstrap-portal',
+      },
+      {
+        bootstrapPortalId: '  bootstrap-portal  ',
+        expectedPortalId: 'bootstrap-portal',
+        expectedPortalBaseURL: 'https://resolved.example.com/portal/environments/OTHER/portal/bootstrap-portal',
+      },
+      {
+        bootstrapPortalId: 'folder/portal?query=value',
+        expectedPortalId: 'folder/portal?query=value',
+        expectedPortalBaseURL: 'https://resolved.example.com/portal/environments/OTHER/portal/folder%2Fportal%3Fquery%3Dvalue',
+      },
+    ])(
+      'resolves bootstrap portal $bootstrapPortalId in the bootstrap environment',
+      async ({ bootstrapPortalId, expectedPortalId, expectedPortalBaseURL }) => {
+        const initialized = firstValueFrom(service.initBaseURL());
+        httpTestingController.expectOne('./assets/config.json').flush({
+          baseURL: 'https://api.example.com/portal/environments/IGNORED/',
+          environmentId: 'OTHER',
+        });
+        httpTestingController.expectOne(bootstrapUrl).flush({
+          baseURL: 'https://resolved.example.com/portal/',
+          environmentId: 'OTHER',
+          portalId: bootstrapPortalId,
+        });
+
+        expect(await initialized).toEqual(environmentBaseURL);
+        expect(service.baseURL).toEqual(environmentBaseURL);
+        expect(service.portalId).toEqual(expectedPortalId);
+        expect(service.portalBaseURL).toEqual(expectedPortalBaseURL);
+      },
+    );
+
+    it('selects the configured portal over the bootstrap portal', async () => {
+      const initialized = firstValueFrom(service.initBaseURL());
+      httpTestingController.expectOne('./assets/config.json').flush({
+        baseURL: 'https://api.example.com/portal/environments/IGNORED/',
+        environmentId: 'OTHER',
+        portalId: 'portal-b',
+      });
+      httpTestingController.expectOne(bootstrapUrl).flush({
+        baseURL: 'https://resolved.example.com/portal/',
+        environmentId: 'OTHER',
+        portalId: 'portal-a',
+      });
+
+      expect(await initialized).toEqual(environmentBaseURL);
+      expect(service.baseURL).toEqual(environmentBaseURL);
+      expect(service.portalId).toEqual('portal-b');
+      expect(service.portalBaseURL).toEqual(`${environmentBaseURL}/portal/portal-b`);
+    });
+
+    it('trims the configured portal ID', async () => {
+      const initialized = firstValueFrom(service.initBaseURL());
+      httpTestingController.expectOne('./assets/config.json').flush({ baseURL: '/portal', portalId: '  portal-b  ' });
+      httpTestingController
+        .expectOne('/portal/ui/bootstrap?host=localhost')
+        .flush({ baseURL: '/portal', environmentId: 'DEFAULT', portalId: 'portal-a' });
+
+      await initialized;
+      expect(service.portalId).toEqual('portal-b');
+      expect(service.portalBaseURL).toEqual('/portal/environments/DEFAULT/portal/portal-b');
+    });
+
+    it.each([undefined, null, '', '   '])('uses the bootstrap portal when the configured portal ID is %p', async portalId => {
+      const initialized = firstValueFrom(service.initBaseURL());
+      httpTestingController.expectOne('./assets/config.json').flush({ baseURL: '/portal', portalId });
+      httpTestingController
+        .expectOne('/portal/ui/bootstrap?host=localhost')
+        .flush({ baseURL: '/portal', environmentId: 'DEFAULT', portalId: 'portal-a' });
+
+      await initialized;
+      expect(service.portalId).toEqual('portal-a');
+      expect(service.portalBaseURL).toEqual('/portal/environments/DEFAULT/portal/portal-a');
+    });
+
+    it.each([undefined, null, '', '   '])('selects the configured portal when the bootstrap has none (%p)', async bootstrapPortalId => {
+      const initialized = firstValueFrom(service.initBaseURL());
+      httpTestingController.expectOne('./assets/config.json').flush({ baseURL: '/portal', portalId: 'portal-b' });
+      httpTestingController
+        .expectOne('/portal/ui/bootstrap?host=localhost')
+        .flush({ baseURL: '/portal', environmentId: 'DEFAULT', portalId: bootstrapPortalId });
+
+      expect(await initialized).toEqual('/portal/environments/DEFAULT');
+      expect(service.portalId).toEqual('portal-b');
+      expect(service.portalBaseURL).toEqual('/portal/environments/DEFAULT/portal/portal-b');
+    });
+
+    it.each([12, true, {}, []])('fails startup on a configured portal ID of another type %p', async portalId => {
+      const initialized = firstValueFrom(service.initBaseURL());
+      const rejected = expect(initialized).rejects.toThrow('Portal ID must be a string');
+      httpTestingController.expectOne('./assets/config.json').flush({ baseURL: '/portal', portalId });
+      httpTestingController.expectNone('/portal/ui/bootstrap?host=localhost');
+      await rejected;
+      expect(service.portalId).toEqual('');
+    });
+
+    it.each(['.', '..', ' . ', ' .. '])('fails startup on a configured dot-segment portal ID %p', async portalId => {
+      const initialized = firstValueFrom(service.initBaseURL());
+      const rejected = expect(initialized).rejects.toThrow('Portal ID must not be a dot segment');
+      httpTestingController.expectOne('./assets/config.json').flush({ baseURL: '/portal', portalId });
+      httpTestingController.expectNone('/portal/ui/bootstrap?host=localhost');
+      await rejected;
+      expect(service.portalId).toEqual('');
+    });
+
+    it('does not bypass a failed bootstrap with a configured portal ID', async () => {
+      const initialized = firstValueFrom(service.initBaseURL());
+      const rejected = expect(initialized).rejects.toMatchObject({ status: 503 });
+      httpTestingController.expectOne('./assets/config.json').flush({ baseURL: '/portal', portalId: 'portal-b' });
+      httpTestingController.expectOne('/portal/ui/bootstrap?host=localhost').flush({}, { status: 503, statusText: 'Service Unavailable' });
+      await rejected;
+      expect(service.portalId).toEqual('');
+      expect(service.baseURL).toEqual('');
+    });
+
+    it.each([
+      { bootstrapPortalId: 12, expectedError: 'Portal ID must be a string' },
+      { bootstrapPortalId: '..', expectedError: 'Portal ID must not be a dot segment' },
+    ])(
+      'does not bypass an invalid bootstrap portal ID $bootstrapPortalId with a configured portal ID',
+      async ({ bootstrapPortalId, expectedError }) => {
+        const initialized = firstValueFrom(service.initBaseURL());
+        const rejected = expect(initialized).rejects.toThrow(expectedError);
+        httpTestingController.expectOne('./assets/config.json').flush({ baseURL: '/portal', portalId: 'portal-b' });
+        httpTestingController
+          .expectOne('/portal/ui/bootstrap?host=localhost')
+          .flush({ baseURL: '/portal', environmentId: 'DEFAULT', portalId: bootstrapPortalId });
+        await rejected;
+        expect(service.portalId).toEqual('');
+      },
+    );
+
+    it('encodes the configured portal ID as one path segment', async () => {
+      const initialized = firstValueFrom(service.initBaseURL());
+      httpTestingController.expectOne('./assets/config.json').flush({ baseURL: '/portal', portalId: 'portal b/../x' });
+      httpTestingController
+        .expectOne('/portal/ui/bootstrap?host=localhost')
+        .flush({ baseURL: '/portal', environmentId: 'DEFAULT', portalId: 'portal-a' });
+
+      await initialized;
+      expect(service.portalBaseURL).toEqual('/portal/environments/DEFAULT/portal/portal%20b%2F..%2Fx');
+    });
+
+    it.each([undefined, null, '', '   '])('rejects missing portal context %p', async portalId => {
+      const initialized = firstValueFrom(service.initBaseURL());
+      const rejected = expect(initialized).rejects.toThrow('Portal ID is required');
+      httpTestingController.expectOne('./assets/config.json').flush({ baseURL: '/portal' });
+      httpTestingController
+        .expectOne('/portal/ui/bootstrap?host=localhost')
+        .flush({ baseURL: '/portal', environmentId: 'DEFAULT', portalId });
+      await rejected;
+      expect(service.baseURL).toEqual('');
+    });
+
+    it.each([12, true, {}, []])('rejects invalid bootstrap portal ID %p', async portalId => {
+      const initialized = firstValueFrom(service.initBaseURL());
+      const rejected = expect(initialized).rejects.toThrow('Portal ID must be a string');
+      httpTestingController.expectOne('./assets/config.json').flush({ baseURL: '/portal' });
+      httpTestingController
+        .expectOne('/portal/ui/bootstrap?host=localhost')
+        .flush({ baseURL: '/portal', environmentId: 'DEFAULT', portalId });
+      await rejected;
+    });
+
+    it.each(['.', '..', ' . ', ' .. '])('rejects dot-segment portal ID %p so requests cannot escape the portal scope', async portalId => {
+      const initialized = firstValueFrom(service.initBaseURL());
+      const rejected = expect(initialized).rejects.toThrow('Portal ID must not be a dot segment');
+      httpTestingController.expectOne('./assets/config.json').flush({ baseURL: '/portal' });
+      httpTestingController
+        .expectOne('/portal/ui/bootstrap?host=localhost')
+        .flush({ baseURL: '/portal', environmentId: 'DEFAULT', portalId });
+      await rejected;
     });
   });
 

@@ -39,6 +39,7 @@ public class RequestV2MetricsV4Fields {
     public static final String ERROR_COMPONENT_NAME = "error-component-name";
     public static final String ERROR_COMPONENT_TYPE = "error-component-type";
     public static final String ADDITIONAL_METRICS = "additional-metrics";
+    public static final String CUSTOM = "custom";
     public static final String WARNINGS = "warnings";
     public static final String SUBSCRIPTION_ID = "subscription-id";
     public static final String REMOTE_ADDRESS = "remote-address";
@@ -60,6 +61,7 @@ public class RequestV2MetricsV4Fields {
     public static final Field TRANSACTION_ID = new Field("transaction", "transaction-id");
     public static final Field HTTP_METHOD = new Field("method", "http-method");
     public static final Field MCP_METHOD = new Field(ADDITIONAL_METRICS + ".keyword_mcp-proxy_method");
+    public static final Field USER = new Field("user", "user");
     public static final Field LLM_PROXY_MODEL = new Field(ADDITIONAL_METRICS + ".keyword_llm-proxy_model");
     public static final Field LLM_PROXY_PROVIDER = new Field(ADDITIONAL_METRICS + ".keyword_llm-proxy_provider");
     public static final Field MCP_PROXY_TOOL = new Field(ADDITIONAL_METRICS + ".keyword_mcp-proxy_tools/call");

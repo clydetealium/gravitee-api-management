@@ -19,7 +19,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -30,7 +32,9 @@ import fixtures.core.model.FilterSpecFixtures;
 import io.gravitee.apim.core.analytics.domain_service.AiWorkspaceAnalyticsApisDomainService;
 import io.gravitee.apim.core.analytics.model.ApiDataKind;
 import io.gravitee.apim.core.analytics_engine.domain_service.AnalyticsQueryContextLoaderResolver;
+import io.gravitee.apim.core.analytics_engine.domain_service.EndUserDisplaySettingDomainService;
 import io.gravitee.apim.core.analytics_engine.domain_service.FilterValueNameResolver;
+import io.gravitee.apim.core.analytics_engine.exception.InvalidQueryException;
 import io.gravitee.apim.core.analytics_engine.model.AnalyticsQueryContext;
 import io.gravitee.apim.core.analytics_engine.model.AnalyticsScope;
 import io.gravitee.apim.core.analytics_engine.model.FilterName;
@@ -50,10 +54,14 @@ import io.gravitee.apim.core.observability.model.FilterOperator;
 import io.gravitee.apim.core.observability.model.FilterType;
 import io.gravitee.apim.core.observability.model.NumberRange;
 import io.gravitee.apim.core.observability.model.Signal;
+import io.gravitee.apim.core.parameters.model.ParameterContext;
+import io.gravitee.apim.core.parameters.query_service.ParametersQueryService;
 import io.gravitee.apim.core.plan.model.Plan;
 import io.gravitee.apim.core.plan.query_service.PlanQueryService;
 import io.gravitee.definition.model.v4.ApiType;
 import io.gravitee.rest.api.model.BaseApplicationEntity;
+import io.gravitee.rest.api.model.parameters.Key;
+import io.gravitee.rest.api.model.parameters.ParameterReferenceType;
 import io.gravitee.rest.api.service.common.ExecutionContext;
 import java.time.Instant;
 import java.util.Collections;
@@ -123,6 +131,10 @@ class GetFilterValuesUseCaseTest {
     @Mock
     private AiWorkspaceAnalyticsApisDomainService workspaceApis;
 
+    private final ParametersQueryService parametersQueryService = mock(ParametersQueryService.class);
+
+    private final EndUserDisplaySettingDomainService endUserDisplaySetting = new EndUserDisplaySettingDomainService(parametersQueryService);
+
     private GetFilterValuesUseCase useCase;
 
     @BeforeEach
@@ -137,7 +149,8 @@ class GetFilterValuesUseCaseTest {
             planQueryService,
             apiProductQueryService,
             workspaceApis,
-            analyticsQueryContextProvider
+            analyticsQueryContextProvider,
+            endUserDisplaySetting
         );
     }
 
@@ -1766,9 +1779,24 @@ class GetFilterValuesUseCaseTest {
             when(definitionQueryService.getAllFilters()).thenReturn(
                 List.of(
                     FilterSpecFixtures.number(FilterSpec.Name.HTTP_STATUS, "Status Code", new NumberRange(100, 599)),
-                    FilterSpecFixtures.string(FilterSpec.Name.HTTP_PATH, "Path")
+                    FilterSpecFixtures.string(FilterSpec.Name.HTTP_PATH, "Path"),
+                    FilterSpecFixtures.keyword(FilterSpec.Name.NATIVE_TOPIC, "Kafka Topic"),
+                    FilterSpecFixtures.keyword(FilterSpec.Name.NATIVE_OPERATION, "Kafka Operation")
                 )
             );
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = { "NATIVE_TOPIC", "NATIVE_OPERATION" })
+        void should_reject_a_keyword_filter_whose_store_holds_no_value_pool(String filterName) {
+            givenReadableApis("api-1");
+
+            assertThatThrownBy(() -> useCase.execute(new GetFilterValuesUseCase.Input(AUDIT_INFO, filterName, null, null, 1, 10, "ka")))
+                .isInstanceOfSatisfying(ValidationDomainException.class, refusal ->
+                    assertThat(refusal.getTechnicalCode()).isEqualTo("observability.filter.value_listing_not_supported")
+                )
+                .hasMessage("Filter '" + filterName + "' of type KEYWORD does not support value listing");
+            verifyNoInteractions(filterValuesQueryService);
         }
 
         @Test
@@ -1783,6 +1811,64 @@ class GetFilterValuesUseCaseTest {
             assertThatThrownBy(() -> useCase.execute(new GetFilterValuesUseCase.Input(AUDIT_INFO, "HTTP_PATH", null, null, 1, 10, null)))
                 .isInstanceOf(ValidationDomainException.class)
                 .hasMessageContaining("does not support value listing");
+        }
+    }
+
+    @Nested
+    class EndUser {
+
+        @BeforeEach
+        void setUp() {
+            when(definitionQueryService.getAllFilters()).thenReturn(List.of(FilterSpecFixtures.keyword(FilterSpec.Name.USER, "End user")));
+            when(
+                filterValuesQueryService.searchFilterValues(any(), any(), any(), any(), any(), anyInt(), eq(10), any(), any(), any())
+            ).thenReturn(new FilterValuesPage(Collections.emptyList(), null));
+        }
+
+        @Test
+        void should_refuse_listing_end_users_before_reading_any_api_or_value_while_the_organization_does_not_display_them() {
+            assertThatThrownBy(() -> useCase.execute(new GetFilterValuesUseCase.Input(AUDIT_INFO, "USER", null, null, 1, 10, null)))
+                .isInstanceOfSatisfying(InvalidQueryException.class, refusal ->
+                    assertThat(refusal.getTechnicalCode()).isEqualTo("observability.filter.end_user_not_displayed")
+                )
+                .hasMessage("Filter 'USER' needs the organization setting 'logging.user.displayed'");
+            verifyNoInteractions(contextLoader, filterValuesQueryService);
+        }
+
+        @Test
+        void should_list_end_users_while_the_organization_displays_them() {
+            when(
+                parametersQueryService.findAsBoolean(
+                    Key.LOGGING_USER_DISPLAYED,
+                    new ParameterContext(null, AUDIT_INFO.organizationId(), ParameterReferenceType.ORGANIZATION)
+                )
+            ).thenReturn(true);
+
+            useCase.execute(new GetFilterValuesUseCase.Input(AUDIT_INFO, "USER", null, null, 1, 10, null));
+
+            verify(filterValuesQueryService).searchFilterValues(
+                any(),
+                any(),
+                eq(FilterSpec.Name.USER),
+                any(),
+                any(),
+                anyInt(),
+                eq(10),
+                any(),
+                any(),
+                any()
+            );
+        }
+
+        @Test
+        void should_not_read_the_setting_for_another_filter() {
+            when(definitionQueryService.getAllFilters()).thenReturn(
+                List.of(FilterSpecFixtures.keyword(FilterSpec.Name.GATEWAY, "Gateway"))
+            );
+
+            useCase.execute(new GetFilterValuesUseCase.Input(AUDIT_INFO, "GATEWAY", null, null, 1, 10, null));
+
+            verifyNoInteractions(parametersQueryService);
         }
     }
 
@@ -1851,6 +1937,37 @@ class GetFilterValuesUseCaseTest {
         }
 
         @Test
+        void should_list_the_values_stored_under_a_custom_key_no_document_may_carry_yet_read_as_an_aggregate() {
+            when(
+                filterValuesQueryService.searchFilterValues(any(), any(), any(), any(), any(), anyInt(), eq(10), any(), any(), any())
+            ).thenReturn(new FilterValuesPage(List.of(), null));
+
+            var output = useCase.execute(new GetFilterValuesUseCase.Input(AUDIT_INFO, "custom.fraud-tier", null, null, 1, 10, null));
+
+            assertThat(output.valuesPage().data()).isEmpty();
+            verify(filterValuesQueryService).searchFilterValues(
+                eq("org-id"),
+                eq("env-id"),
+                argThat(name -> name != null && name.name().equals("custom.fraud-tier")),
+                eq(null),
+                eq(null),
+                eq(1),
+                eq(10),
+                eq(null),
+                eq(null),
+                eq(Set.of())
+            );
+            verify(contextLoader).load(any(), any(), eq(ApiDataKind.AGGREGATES));
+        }
+
+        @Test
+        void should_refuse_a_custom_name_outside_the_grammar() {
+            assertThatThrownBy(() -> useCase.execute(new GetFilterValuesUseCase.Input(AUDIT_INFO, "custom.a..b", null, null, 1, 10, null)))
+                .isInstanceOf(ValidationDomainException.class)
+                .hasMessage("Invalid filter name");
+        }
+
+        @Test
         void should_refuse_to_list_the_values_of_a_field_that_is_not_a_keyword() {
             assertThatThrownBy(() ->
                 useCase.execute(
@@ -1858,7 +1975,7 @@ class GetFilterValuesUseCaseTest {
                 )
             )
                 .isInstanceOf(ValidationDomainException.class)
-                .hasMessage("Filter type LONG does not support value listing");
+                .hasMessage("Filter 'additional-metrics.long_failover_count' of type LONG does not support value listing");
         }
 
         @Test

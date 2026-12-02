@@ -19,8 +19,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
 
 import io.gravitee.apim.core.credential.service_provider.CredentialConsumerPort;
+import io.gravitee.apim.core.credential.service_provider.CredentialConsumerPort.Change;
 import io.gravitee.apim.core.credential.service_provider.CredentialConsumerPort.Consumer;
+import io.gravitee.apim.core.credential.service_provider.CredentialConsumerPort.Warning;
 import io.gravitee.apim.core.credential.service_provider.CredentialConsumers;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
@@ -45,6 +49,45 @@ class ModuleCredentialConsumersTest {
             return byCredential.getOrDefault(environmentId + "/" + credentialId, List.of());
         }
     }
+
+    static class ListeningPort implements CredentialConsumerPort {
+
+        private final List<Change> received = new ArrayList<>();
+        private final String module;
+        private final boolean failing;
+        private final List<Warning> warnings;
+
+        ListeningPort(boolean failing) {
+            this("aim", failing, List.of());
+        }
+
+        ListeningPort(String module, boolean failing, List<Warning> warnings) {
+            this.module = module;
+            this.failing = failing;
+            this.warnings = warnings;
+        }
+
+        @Override
+        public String module() {
+            return module;
+        }
+
+        @Override
+        public List<Consumer> consumersOf(String environmentId, String credentialId) {
+            return List.of();
+        }
+
+        @Override
+        public List<Warning> changed(Change change) {
+            if (failing) {
+                throw new IllegalStateException("module down");
+            }
+            received.add(change);
+            return warnings;
+        }
+    }
+
+    private static final Change CHANGE = new Change("org-1", "env-1", "credential-1", "user-1");
 
     @BeforeEach
     void setUp() {
@@ -103,5 +146,81 @@ class ModuleCredentialConsumersTest {
         loadModule("credentialConsumers", port);
 
         assertThat(collector().of("env-1", "credential-1")).hasSize(1);
+    }
+
+    @Test
+    void should_tell_every_module_of_a_change() {
+        var aim = new ListeningPort(false);
+        var authz = new ListeningPort(false);
+        loadModule("aim.credentialConsumers", aim);
+        loadModule("authz.credentialConsumers", authz);
+
+        collector().changed(CHANGE);
+
+        assertThat(aim.received).containsExactly(CHANGE);
+        assertThat(authz.received).containsExactly(CHANGE);
+    }
+
+    @Test
+    void should_tell_a_port_once_when_it_is_visible_under_two_names() {
+        var port = new ListeningPort(false);
+        loadModule("aim.credentialConsumers", port);
+        loadModule("credentialConsumers", port);
+
+        collector().changed(CHANGE);
+
+        assertThat(port.received).containsExactly(CHANGE);
+    }
+
+    @Test
+    void should_still_tell_the_other_modules_when_one_fails() {
+        var other = new ListeningPort(false);
+        loadModule("aim.credentialConsumers", new ListeningPort(true));
+        loadModule("authz.credentialConsumers", other);
+
+        collector().changed(CHANGE);
+
+        assertThat(other.received).containsExactly(CHANGE);
+    }
+
+    @Test
+    void should_gather_the_warnings_of_every_module() {
+        loadModule(
+            "aim.credentialConsumers",
+            new ListeningPort("aim", false, List.of(new Warning("llm-proxy", "p1", "Support bot", "You cannot update this LLM proxy.")))
+        );
+        loadModule(
+            "authz.credentialConsumers",
+            new ListeningPort("authz", false, List.of(new Warning("policy-sync", "p2", "Policy sync", "The sync is paused.")))
+        );
+
+        assertThat(collector().changed(CHANGE))
+            .extracting("module", "type", "id", "name", "message")
+            .containsExactlyInAnyOrder(
+                tuple("aim", "llm-proxy", "p1", "Support bot", "You cannot update this LLM proxy."),
+                tuple("authz", "policy-sync", "p2", "Policy sync", "The sync is paused.")
+            );
+    }
+
+    @Test
+    void should_keep_the_warnings_of_the_other_modules_when_one_fails() {
+        loadModule("aim.credentialConsumers", new ListeningPort(true));
+        loadModule(
+            "authz.credentialConsumers",
+            new ListeningPort("authz", false, List.of(new Warning("policy-sync", "p2", "Policy sync", "The sync is paused.")))
+        );
+
+        assertThat(collector().changed(CHANGE)).extracting("module", "id").containsExactly(tuple("authz", "p2"));
+    }
+
+    @Test
+    void should_keep_the_warnings_of_the_other_modules_when_one_returns_a_null_warning() {
+        loadModule("aim.credentialConsumers", new ListeningPort("aim", false, Arrays.asList((Warning) null)));
+        loadModule(
+            "authz.credentialConsumers",
+            new ListeningPort("authz", false, List.of(new Warning("policy-sync", "p2", "Policy sync", "The sync is paused.")))
+        );
+
+        assertThat(collector().changed(CHANGE)).extracting("module", "id").containsExactly(tuple("authz", "p2"));
     }
 }

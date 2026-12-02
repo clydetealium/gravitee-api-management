@@ -82,6 +82,9 @@ data:
         {{- if $server.alpn }}
         alpn: {{ $server.alpn | default "true" }}
         {{- end }}
+        {{- if hasKey $server "handle100Continue" }}
+        handle100Continue: {{ $server.handle100Continue }}
+        {{- end }}
         {{- if $server.ssl }}
         secured: true
         ssl:
@@ -165,6 +168,9 @@ data:
       maxInitialLineLength: {{ .Values.gateway.http.maxInitialLineLength }}
       maxFormAttributeSize: {{ .Values.gateway.http.maxFormAttributeSize }}
       alpn: {{ .Values.gateway.http.alpn | default "true" }}
+      {{- if hasKey .Values.gateway.http "handle100Continue" }}
+      handle100Continue: {{ .Values.gateway.http.handle100Continue }}
+      {{- end }}
       {{- if .Values.gateway.http.pathHandling }}
       pathHandling: {{ .Values.gateway.http.pathHandling }}
       {{- end }}
@@ -331,6 +337,14 @@ data:
       {{- if hasKey $kafkaMesh "refreshConnectionReuse" }}
       mesh:
         refreshConnectionReuse: {{ $kafkaMesh.refreshConnectionReuse }}
+      {{- end}}
+      {{- if hasKey .Values.gateway.kafka "credentialRevalidationInterval" }}
+      credentialRevalidationInterval: {{ .Values.gateway.kafka.credentialRevalidationInterval }}
+      {{- end}}
+      {{- $kafkaOauthbearer := .Values.gateway.kafka.oauthbearer | default dict }}
+      {{- if hasKey $kafkaOauthbearer "maxTokenLifetime" }}
+      oauthbearer:
+        maxTokenLifetime: {{ $kafkaOauthbearer.maxTokenLifetime }}
       {{- end}}
       {{- /* `probe.secured` is a deprecated alias of `secured`, which the Kafka listener also reads in `port` routing mode */}}
       {{- $kafkaProbe := .Values.gateway.kafka.probe | default dict }}
@@ -804,8 +818,13 @@ data:
           username: {{ .Values.es.security.username }}
           password: {{ .Values.es.security.password }}
         {{- end }}
-        {{- if (eq .Values.es.ssl.enabled true) }}
+        {{- $esTrust := include "elasticsearch.ssl.trust" .Values.es.ssl | trim }}
+        {{- if or (eq .Values.es.ssl.enabled true) $esTrust }}
         ssl:
+          {{- if $esTrust }}
+          {{- $esTrust | nindent 10 }}
+          {{- end }}
+          {{- if (eq .Values.es.ssl.enabled true) }}
           keystore:
             type: {{ .Values.es.ssl.keystore.type }}
             {{- if or .Values.es.ssl.keystore.path .Values.es.ssl.keystore.password }}
@@ -816,6 +835,7 @@ data:
             certs: {{ .Values.es.ssl.keystore.certs }}
             keys: {{ .Values.es.ssl.keystore.keys }}
             {{- end }}
+          {{- end }}
         {{- end }}
         index: {{ .Values.es.index }}
         {{- with .Values.es.settings }}

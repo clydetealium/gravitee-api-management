@@ -18,6 +18,7 @@ package io.gravitee.gamma.rest.core.observability.logs.use_case;
 import io.gravitee.apim.core.UseCase;
 import io.gravitee.apim.core.exception.ValidationDomainException;
 import io.gravitee.gamma.rest.core.observability.exception.InvalidObservabilityQueryException;
+import io.gravitee.gamma.rest.core.observability.filter.domain_service.EndUserDisplayDomainService;
 import io.gravitee.gamma.rest.core.observability.filter.domain_service.ObservabilityFilterValidator;
 import io.gravitee.gamma.rest.core.observability.filter.exception.UnsupportedObservabilityFilterException;
 import io.gravitee.gamma.rest.core.observability.filter.model.ApiType;
@@ -29,12 +30,15 @@ import io.gravitee.gamma.rest.core.observability.filter.model.Signal;
 import io.gravitee.gamma.rest.core.observability.filter.model.StaticFilters;
 import io.gravitee.gamma.rest.core.observability.filter.port.service_provider.EntrypointScopeProvider;
 import io.gravitee.gamma.rest.core.observability.logs.domain_service.AccessibleApiScopeDomainService;
+import io.gravitee.gamma.rest.core.observability.logs.model.ApiReference;
 import io.gravitee.gamma.rest.core.observability.logs.model.EntrypointScope;
 import io.gravitee.gamma.rest.core.observability.logs.model.LogsPage;
 import io.gravitee.gamma.rest.core.observability.logs.model.LogsSearchQuery;
 import io.gravitee.gamma.rest.core.observability.logs.port.service_provider.ObservabilityLogsDataPort;
 import java.time.Instant;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -61,6 +65,7 @@ public class SearchObservabilityLogsUseCase {
     private final ObservabilityFilterValidator filterValidator;
     private final AccessibleApiScopeDomainService accessibleApiScope;
     private final EntrypointScopeProvider entrypointScopeProvider;
+    private final EndUserDisplayDomainService endUserDisplay;
 
     public record Input(
         String organizationId,
@@ -81,13 +86,16 @@ public class SearchObservabilityLogsUseCase {
         var conditions = withUriEqAsStartsWith(input.filters != null ? input.filters : List.<FilterCondition>of());
 
         filterValidator.validate(conditions, Signal.LOGS);
+        endUserDisplay.requireDisplayedIfNamed(input.organizationId, conditions.stream().map(FilterCondition::name));
         validateTimeRange(input.from, input.to);
 
         var recordType = extractRecordType(conditions);
         var effectiveConditions = removeScopeConditions(conditions);
         EntrypointScope entrypointScope = null;
         if (recordType == RecordType.AUTHZ_DECISION) {
-            rejectConditionsTheDecisionSearchCannotApply(effectiveConditions);
+            rejectConditionsTheDecisionSearchCannotApply(effectiveConditions, recordType, DECISION_SUPPORTED_FILTERS);
+        } else if (recordType == RecordType.GUARDRAIL_DECISION) {
+            rejectConditionsTheDecisionSearchCannotApply(effectiveConditions, recordType, GUARDRAIL_DECISION_SUPPORTED_FILTERS);
         } else {
             rejectDecisionFiltersOnTheRequestSearch(effectiveConditions);
             // Entrypoints only exist on request documents: a decision search carries no scope.
@@ -100,7 +108,7 @@ public class SearchObservabilityLogsUseCase {
         var userApiFilter = extractApiFilter(conditions);
         var effectiveApiTypes = narrowApiTypes(conditions);
         // Only a request scoped by kind reads calls by entrypoint; decisions carry none.
-        var addingEntrypoints = recordType == RecordType.AUTHZ_DECISION || !hasApiTypeCondition(conditions)
+        var addingEntrypoints = recordType != RecordType.REQUEST || !hasApiTypeCondition(conditions)
             ? Set.<String>of()
             : entrypointScopeProvider.entrypointsAdding(effectiveApiTypes);
         var scope = accessibleApiScope.computeScope(accessibleApis, effectiveApiTypes, userApiFilter, addingEntrypoints);
@@ -120,6 +128,9 @@ public class SearchObservabilityLogsUseCase {
             .recordType(recordType)
             .entrypointScope(entrypointScope)
             .trafficScope(scope.trafficScope())
+            .textApiIds(
+                recordType == RecordType.GUARDRAIL_DECISION ? apisNamed(searchText(effectiveConditions), scope.apisById()) : Set.of()
+            )
             .build();
 
         var result = logsDataPort.searchLogs(input.organizationId, input.environmentId, query);
@@ -206,11 +217,15 @@ public class SearchObservabilityLogsUseCase {
      * Anything the decision search cannot express would be accepted and then dropped —
      * indistinguishable, to the caller, from a filter that matched everything.
      */
-    private static void rejectConditionsTheDecisionSearchCannotApply(List<FilterCondition> conditions) {
+    private static void rejectConditionsTheDecisionSearchCannotApply(
+        List<FilterCondition> conditions,
+        RecordType recordType,
+        Set<String> supported
+    ) {
         var unsupported = conditions
             .stream()
             .map(FilterCondition::name)
-            .filter(name -> !DECISION_SUPPORTED_FILTERS.contains(name))
+            .filter(name -> !supported.contains(name))
             .distinct()
             .sorted()
             .toList();
@@ -218,13 +233,23 @@ public class SearchObservabilityLogsUseCase {
             throw new ValidationDomainException(
                 "Filters " +
                     unsupported +
-                    " do not apply to RECORD_TYPE=AUTHZ_DECISION. Supported: API, API_TYPE, " +
-                    DECISION_SUPPORTED_FILTERS.stream().sorted().collect(Collectors.joining(", ")) +
+                    " do not apply to RECORD_TYPE=" +
+                    recordType.name() +
+                    ". Supported: API, API_TYPE, " +
+                    supported.stream().sorted().collect(Collectors.joining(", ")) +
                     " and the time range.",
                 "observability.filter.not_applicable_to_decisions"
             );
         }
     }
+
+    /** The predicates the Guardrail decision search can express, on top of the api scope and the time range. */
+    // Package-private so a test can assert set equality against the catalog, like the allowlist above.
+    static final Set<String> GUARDRAIL_DECISION_SUPPORTED_FILTERS = Set.of(
+        StaticFilters.GUARDRAIL.filterName(),
+        StaticFilters.GUARDRAIL_OUTCOME.filterName(),
+        StaticFilters.GUARDRAIL_SEARCH.filterName()
+    );
 
     /** Filters only decision records carry; {@code REQUEST_ID} is the one the request search reads too. */
     // Package-private so a test can assert set equality against the catalog, like the allowlist above.
@@ -244,6 +269,14 @@ public class SearchObservabilityLogsUseCase {
             .findFirst()
             .ifPresent(name -> {
                 throw UnsupportedObservabilityFilterException.requiresDecisionRecordType(name);
+            });
+        conditions
+            .stream()
+            .map(FilterCondition::name)
+            .filter(GUARDRAIL_DECISION_SUPPORTED_FILTERS::contains)
+            .findFirst()
+            .ifPresent(name -> {
+                throw UnsupportedObservabilityFilterException.requiresGuardrailDecisionRecordType(name);
             });
     }
 
@@ -320,5 +353,29 @@ public class SearchObservabilityLogsUseCase {
 
     private static boolean isEntrypointCondition(FilterCondition condition) {
         return StaticFilters.ENTRYPOINT.filterName().equals(condition.name());
+    }
+
+    private static String searchText(List<FilterCondition> conditions) {
+        return conditions
+            .stream()
+            .filter(condition -> StaticFilters.GUARDRAIL_SEARCH.filterName().equals(condition.name()))
+            .flatMap(condition -> condition.values().stream())
+            .findFirst()
+            .orElse(null);
+    }
+
+    /** The APIs of the scope whose name holds the search text, in any case: the proxy name a row shows is searchable too. */
+    private static Set<String> apisNamed(String text, Map<String, ApiReference> apisById) {
+        if (text == null || text.isBlank() || apisById == null) {
+            return Set.of();
+        }
+        var needle = text.trim().toLowerCase(Locale.ROOT);
+        return apisById
+            .entrySet()
+            .stream()
+            .filter(entry -> entry.getValue() != null && entry.getValue().name() != null)
+            .filter(entry -> entry.getValue().name().toLowerCase(Locale.ROOT).contains(needle))
+            .map(Map.Entry::getKey)
+            .collect(Collectors.toSet());
     }
 }

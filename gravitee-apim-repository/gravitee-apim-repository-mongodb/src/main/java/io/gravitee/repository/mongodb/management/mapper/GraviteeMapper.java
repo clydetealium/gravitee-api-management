@@ -386,9 +386,9 @@ public interface GraviteeMapper {
 
     List<Integration> mapIntegrationsList(Collection<IntegrationMongo> toMap);
 
-    // Guardian mapping
-    GuardianMongo map(Guardian item);
-    Guardian map(GuardianMongo item);
+    // Guardrail mapping
+    GuardrailMongo map(Guardrail item);
+    Guardrail map(GuardrailMongo item);
 
     // SharedPolicyGroup mapping
     SharedPolicyGroupMongo map(SharedPolicyGroup item);
@@ -440,6 +440,9 @@ public interface GraviteeMapper {
 
     Credential map(CredentialMongo toMap);
     CredentialMongo map(Credential toMap);
+
+    LiveSession map(LiveSessionMongo toMap);
+    LiveSessionMongo map(LiveSession toMap);
 
     // SubscriptionForm mapping
     SubscriptionForm map(SubscriptionFormMongo toMap);

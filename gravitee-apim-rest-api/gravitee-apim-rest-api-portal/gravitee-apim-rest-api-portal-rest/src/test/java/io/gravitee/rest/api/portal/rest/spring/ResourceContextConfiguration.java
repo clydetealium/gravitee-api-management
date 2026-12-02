@@ -35,7 +35,6 @@ import inmemory.SharedPolicyGroupCrudServiceInMemory;
 import inmemory.SubscriptionQueryServiceInMemory;
 import inmemory.SubscriptionSearchQueryServiceInMemory;
 import inmemory.spring.InMemoryConfiguration;
-import io.gravitee.apim.core.access_point.query_service.AccessPointQueryService;
 import io.gravitee.apim.core.analytics_engine.domain_service.AnalyticsQueryContextLoaderResolver;
 import io.gravitee.apim.core.analytics_engine.domain_service.BucketNamesPostProcessor;
 import io.gravitee.apim.core.analytics_engine.domain_service.FilterValueNameResolver;
@@ -121,7 +120,6 @@ import io.gravitee.apim.core.group.crud_service.GroupCrudService;
 import io.gravitee.apim.core.group.domain_service.ValidateGroupCRDDomainService;
 import io.gravitee.apim.core.group.query_service.GroupQueryService;
 import io.gravitee.apim.core.group.use_case.ImportGroupCRDUseCase;
-import io.gravitee.apim.core.installation.domain_service.InstallationTypeDomainService;
 import io.gravitee.apim.core.installation.query_service.InstallationAccessQueryService;
 import io.gravitee.apim.core.invitation.crud_service.InvitationCrudService;
 import io.gravitee.apim.core.invitation.domain_service.AcceptInvitationDomainService;
@@ -243,6 +241,7 @@ import io.gravitee.rest.api.portal.rest.mapper.ApiMapper;
 import io.gravitee.rest.api.portal.rest.mapper.ApplicationMapper;
 import io.gravitee.rest.api.portal.rest.mapper.CategoryMapper;
 import io.gravitee.rest.api.portal.rest.mapper.ConfigurationMapper;
+import io.gravitee.rest.api.portal.rest.mapper.DashboardMapper;
 import io.gravitee.rest.api.portal.rest.mapper.IdentityProviderMapper;
 import io.gravitee.rest.api.portal.rest.mapper.KeyMapper;
 import io.gravitee.rest.api.portal.rest.mapper.MemberMapper;
@@ -268,6 +267,7 @@ import io.gravitee.rest.api.service.ApplicationService;
 import io.gravitee.rest.api.service.CategoryService;
 import io.gravitee.rest.api.service.ConfigService;
 import io.gravitee.rest.api.service.CustomUserFieldService;
+import io.gravitee.rest.api.service.DashboardService;
 import io.gravitee.rest.api.service.EntrypointService;
 import io.gravitee.rest.api.service.EnvironmentService;
 import io.gravitee.rest.api.service.FetcherService;
@@ -609,6 +609,16 @@ public class ResourceContextConfiguration {
     }
 
     @Bean
+    public DashboardService dashboardService() {
+        return mock(DashboardService.class);
+    }
+
+    @Bean
+    public DashboardMapper dashboardMapper() {
+        return new DashboardMapper();
+    }
+
+    @Bean
     public ApiMapper apiMapper() {
         return mock(ApiMapper.class);
     }
@@ -772,16 +782,6 @@ public class ResourceContextConfiguration {
     @Bean
     public CategoryDomainService categoryDomainService() {
         return mock(CategoryDomainService.class);
-    }
-
-    @Bean
-    public AccessPointQueryService accessPointQueryService() {
-        return mock(AccessPointQueryService.class);
-    }
-
-    @Bean
-    public InstallationTypeDomainService installationTypeService() {
-        return mock(InstallationTypeDomainService.class);
     }
 
     @Bean

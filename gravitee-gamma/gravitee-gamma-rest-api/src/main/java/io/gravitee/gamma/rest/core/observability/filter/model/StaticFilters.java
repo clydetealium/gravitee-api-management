@@ -37,15 +37,16 @@ import java.util.Set;
  *
  * <p>Names are reconciled across the legacy logs and analytics engines (see GMA-422): e.g. the
  * gateway response time is {@code HTTP_GATEWAY_RESPONSE_TIME} (not the logs-side {@code RESPONSE_TIME})
- * and the MCP method is {@code MCP_PROXY_METHOD} (not {@code MCP_METHOD}). {@code HTTP_PATH_MAPPING}
- * is an analytics facet, not a filter, so it does not appear here.
+ * and the MCP method is {@code MCP_PROXY_METHOD} (not {@code MCP_METHOD}).
  *
  * <p>Request-path filtering is <b>two filters, one per signal</b>, because they read two different
  * fields: {@link #HTTP_PATH} is ANALYTICS and reads {@code path-info}, the path after the context path
- * without the query string; {@link #URI} is LOGS and reads {@code uri}, the whole request target. The
- * declared templates are {@code HTTP_PATH_MAPPING}. A concrete URI is a poor analytics dimension anyway —
- * the query string splits every path into many buckets. {@link #URI} matches by prefix: in its value
- * {@code *} matches any sequence, {@code ?} any single character and {@code \} escapes the next one.
+ * without the query string; {@link #URI} is LOGS and reads {@code uri}, the whole request target. A concrete URI
+ * is a poor analytics dimension anyway — the query string splits every path into many buckets. {@link #URI} matches
+ * by prefix: in its value {@code *} matches any sequence, {@code ?} any single character and {@code \} escapes the
+ * next one. {@link #HTTP_PATH_MAPPING} is ANALYTICS and reads {@code mapped-path}, the path-mapping template the
+ * gateway writes for a request that matched a mapping and passed security: a request that matched none, or was
+ * rejected by security (401, 403), has no value.
  *
  * <p>Operators advertised here are restricted to what the v4 analytics/logs engines actually
  * translate today: {@code EQ, IN} for KEYWORD/ENUM and for the identifier-shaped STRING filters
@@ -108,6 +109,8 @@ public enum StaticFilters {
     // both signals would make the same filter match the path on a dashboard and the full request URI
     // in the logs.
     HTTP_PATH("HTTP Path", FilterType.STRING, Defs.EQ_ONLY, null, null, Defs.ANALYTICS, Defs.HTTP_CONNECTION_KINDS),
+    // AuthZ APIs write mapped-path too, but the engine ignores it on the AuthZ decision metrics and empties the operation/search ones.
+    HTTP_PATH_MAPPING("Path mapping", FilterType.KEYWORD, Defs.EQ_IN, null, null, Defs.ANALYTICS, Defs.HTTP_CONNECTION_KINDS),
     URI("Request URI", FilterType.STRING, Defs.STARTS_WITH_ONLY, null, null, Defs.LOGS, Defs.HTTP_CONNECTION_KINDS),
     HOST("Host", FilterType.KEYWORD, Defs.EQ_IN, null, null, Defs.ANALYTICS, Defs.HTTP_CONNECTION_KINDS),
     HTTP_GATEWAY_RESPONSE_TIME(
@@ -136,6 +139,7 @@ public enum StaticFilters {
     GEO_IP_CITY("City", FilterType.KEYWORD, Defs.EQ_IN, null, null, Defs.ANALYTICS, Defs.HTTP_CONNECTION_KINDS),
     GEO_IP_CONTINENT("Continent", FilterType.KEYWORD, Defs.EQ_IN, null, null, Defs.ANALYTICS, Defs.HTTP_CONNECTION_KINDS),
     CONSUMER_IP("Consumer IP", FilterType.KEYWORD, Defs.EQ_IN, null, null, Defs.ANALYTICS, Defs.HTTP_CONNECTION_KINDS),
+    USER("End user", FilterType.KEYWORD, Defs.EQ_IN, null, null, Defs.LOGS_ANALYTICS, Defs.HTTP_CONNECTION_KINDS),
     HTTP_USER_AGENT_OS_NAME("User Agent OS", FilterType.KEYWORD, Defs.EQ_IN, null, null, Defs.ANALYTICS, Defs.HTTP_CONNECTION_KINDS),
     HTTP_USER_AGENT_DEVICE("User Agent Device", FilterType.KEYWORD, Defs.EQ_IN, null, null, Defs.ANALYTICS, Defs.HTTP_CONNECTION_KINDS),
     // The analytics engine has no error-key dimension; the platform catalog serves it for logs only.
@@ -173,6 +177,12 @@ public enum StaticFilters {
     AUTHZ_POLICY_VERSION("Engine generation", FilterType.STRING, Defs.EQ_IN, null, null, Defs.LOGS, Defs.DECISION_RECORDS),
 
     AUTHZ_REASON("Reason", FilterType.STRING, Defs.CONTAINS_ONLY, null, null, Defs.LOGS, Defs.DECISION_RECORDS),
+
+    // --- Guardrail decisions ---------------------------------------------------------------------
+    GUARDRAIL("Guardrail", FilterType.STRING, Defs.EQ_IN, null, null, Defs.LOGS, Defs.GUARDRAIL_DECISION_RECORDS),
+    GUARDRAIL_OUTCOME("Decision", FilterType.ENUM, Defs.EQ_IN, Defs.GUARDRAIL_OUTCOMES, null, Defs.LOGS, Defs.GUARDRAIL_DECISION_RECORDS),
+    // One box over what a row shows: the request id, the guardrail policy and its rules, the proxy.
+    GUARDRAIL_SEARCH("Search", FilterType.STRING, Defs.CONTAINS_ONLY, null, null, Defs.LOGS, Defs.GUARDRAIL_DECISION_RECORDS),
 
     // --- LLM ------------------------------------------------------------------------------------
     LLM_PROXY_MODEL("LLM Model", FilterType.KEYWORD, Defs.EQ_IN, null, null, Defs.LOGS_ANALYTICS, Set.of(ApiType.LLM)),
@@ -346,8 +356,18 @@ public enum StaticFilters {
         return WITHOUT_VALUE_LISTING;
     }
 
+    /** Served only when the organization displays the end user ({@code logging.user.displayed}). */
+    public static boolean isEndUser(String name) {
+        return USER.name().equals(name);
+    }
+
     /** Fields holding a person or a client identifier, as the platform catalog classifies them (pinned by a test). */
-    private static final Set<String> IDENTIFYING = Set.of(CONSUMER_IP.name(), NATIVE_CLIENT_ID.name(), AUTHZ_SUBJECT_ID.name());
+    private static final Set<String> IDENTIFYING = Set.of(
+        CONSUMER_IP.name(),
+        USER.name(),
+        NATIVE_CLIENT_ID.name(),
+        AUTHZ_SUBJECT_ID.name()
+    );
 
     /** A query using one of these, as condition or facet, reads the calls themselves. */
     public static Set<String> identifying() {
@@ -441,6 +461,7 @@ public enum StaticFilters {
             ApiType.EDGE
         );
         private static final Set<ApiType> DECISION_RECORDS = Set.of(ApiType.AUTHZ_DECISION);
+        private static final Set<ApiType> GUARDRAIL_DECISION_RECORDS = Set.of(ApiType.GUARDRAIL_DECISION);
 
         /**
          * Every kind whose rows carry a request id, decisions included. Named rather than
@@ -548,6 +569,14 @@ public enum StaticFilters {
             new EnumValue("subject", "Subject"),
             new EnumValue("resource", "Resource"),
             new EnumValue("action", "Action")
+        );
+
+        /** What a Guardrail run concluded, as the gateway writes it. */
+        private static final List<EnumValue> GUARDRAIL_OUTCOMES = List.of(
+            new EnumValue("ALLOW", "Allow"),
+            new EnumValue("DENY", "Deny"),
+            new EnumValue("TRANSFORM", "Transform"),
+            new EnumValue("INDETERMINATE", "Indeterminate")
         );
 
         private static final List<EnumValue> DECISIONS = List.of(

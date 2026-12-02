@@ -57,11 +57,12 @@ import io.gravitee.repository.management.api.GammaDashboardRepository;
 import io.gravitee.repository.management.api.GammaMetricDefinitionRepository;
 import io.gravitee.repository.management.api.GenericNotificationConfigRepository;
 import io.gravitee.repository.management.api.GroupRepository;
-import io.gravitee.repository.management.api.GuardianRepository;
+import io.gravitee.repository.management.api.GuardrailRepository;
 import io.gravitee.repository.management.api.IdentityProviderActivationRepository;
 import io.gravitee.repository.management.api.IntegrationRepository;
 import io.gravitee.repository.management.api.InvitationRepository;
 import io.gravitee.repository.management.api.KafkaPortRangeRepository;
+import io.gravitee.repository.management.api.LiveSessionRepository;
 import io.gravitee.repository.management.api.MembershipRepository;
 import io.gravitee.repository.management.api.MetadataRepository;
 import io.gravitee.repository.management.api.PageRepository;
@@ -120,7 +121,6 @@ import io.gravitee.repository.media.api.MediaRepository;
 import io.gravitee.rest.api.model.EnvironmentEntity;
 import io.gravitee.rest.api.model.PageEntity;
 import io.gravitee.rest.api.model.alert.AlertReferenceType;
-import io.gravitee.rest.api.model.alert.AlertTriggerEntity;
 import io.gravitee.rest.api.model.api.ApiEntity;
 import io.gravitee.rest.api.model.configuration.dictionary.DictionaryEntity;
 import io.gravitee.rest.api.model.configuration.identity.IdentityProviderActivationReferenceType;
@@ -164,7 +164,6 @@ public class DeleteEnvironmentCommandHandlerTest {
     private static final String DICTIONARY_ID = "dic#1";
     private static final String PLAN_ID_1 = "plan#1";
     private static final String PLAN_ID_2 = "plan#2";
-    private static final String ALERT_ID_1 = "alert#1";
     private static final String GROUP_ID_1 = "group#1";
     private static final String GROUP_ID_2 = "group#2";
     private static final String NOT_FOUND_ENV_ID = "not-found";
@@ -254,7 +253,7 @@ public class DeleteEnvironmentCommandHandlerTest {
     private GroupRepository groupRepository;
 
     @Mock
-    private GuardianRepository guardianRepository;
+    private GuardrailRepository guardrailRepository;
 
     @Mock
     private RoleRepository roleRepository;
@@ -391,6 +390,9 @@ public class DeleteEnvironmentCommandHandlerTest {
     @Mock
     private CredentialRepository credentialRepository;
 
+    @Mock
+    private LiveSessionRepository liveSessionRepository;
+
     private DeleteEnvironmentCommandHandler cut;
 
     @BeforeEach
@@ -442,9 +444,6 @@ public class DeleteEnvironmentCommandHandlerTest {
         when(ratingRepository.deleteByReferenceIdAndReferenceType(API_ID_2, RatingReferenceType.API)).thenReturn(List.of(API_ID_2));
         when(applicationRepository.deleteByEnvironmentId(ENV_ID)).thenReturn(List.of(APP_ID_1, APP_ID_2));
         when(planRepository.deleteByEnvironmentId(ENV_ID)).thenReturn(List.of(PLAN_ID_1, PLAN_ID_2));
-        AlertTriggerEntity alert = mock(AlertTriggerEntity.class);
-        when(alert.getId()).thenReturn(ALERT_ID_1);
-        when(alertService.findByReference(AlertReferenceType.ENVIRONMENT, ENV_ID)).thenReturn(List.of(alert));
         when(groupRepository.deleteByEnvironmentId(ENV_ID)).thenReturn(List.of(GROUP_ID_1, GROUP_ID_2));
         when(subscriptionRepository.deleteByEnvironmentId(ENV_ID)).thenReturn(List.of(SUBSCRIPTION_ID_1, SUBSCRIPTION_ID_2));
         when(userRepository.findBySource(COCKPIT_SOURCE, COCKPIT_USER_ID, ORG_ID)).thenReturn(
@@ -494,7 +493,7 @@ public class DeleteEnvironmentCommandHandlerTest {
             gammaMetricDefinitionRepository,
             genericNotificationConfigRepository,
             groupRepository,
-            guardianRepository,
+            guardrailRepository,
             identityProviderActivationRepository,
             integrationRepository,
             invitationRepository,
@@ -525,6 +524,7 @@ public class DeleteEnvironmentCommandHandlerTest {
             scoringFunctionRepository,
             secretRepository,
             credentialRepository,
+            liveSessionRepository,
             sharedPolicyGroupRepository,
             sharedPolicyGroupHistoryRepository,
             subscriptionFormRepository,
@@ -593,7 +593,7 @@ public class DeleteEnvironmentCommandHandlerTest {
         verify(planRepository).deleteByEnvironmentId(ENV_ID);
         verify(flowRepository).deleteByReferenceIdAndReferenceType(PLAN_ID_1, FlowReferenceType.PLAN);
         verify(flowRepository).deleteByReferenceIdAndReferenceType(PLAN_ID_2, FlowReferenceType.PLAN);
-        verify(alertService).delete(ALERT_ID_1, ENV_ID);
+        verify(alertService).deleteAll(AlertReferenceType.ENVIRONMENT, ENV_ID);
         verify(apiHeaderRepository).deleteByEnvironmentId(ENV_ID);
         verify(accessPointRepository).deleteByReferenceIdAndReferenceType(ENV_ID, AccessPointReferenceType.ENVIRONMENT);
         verify(parameterRepository).deleteByReferenceIdAndReferenceType(ENV_ID, ParameterReferenceType.ENVIRONMENT);
@@ -616,7 +616,7 @@ public class DeleteEnvironmentCommandHandlerTest {
         verify(dictionaryRepository).deleteByEnvironmentId(ENV_ID);
         verify(portalNotificationConfigRepository).deleteByReferenceIdAndReferenceType(ENV_ID, NotificationReferenceType.ENVIRONMENT);
         verify(genericNotificationConfigRepository).deleteByReferenceIdAndReferenceType(ENV_ID, NotificationReferenceType.ENVIRONMENT);
-        verify(guardianRepository).deleteByEnvironmentId(ENV_ID);
+        verify(guardrailRepository).deleteByEnvironmentId(ENV_ID);
         verify(sharedPolicyGroupRepository).deleteByEnvironmentId(ENV_ID);
         verify(sharedPolicyGroupHistoryRepository).deleteByEnvironmentId(ENV_ID);
         verify(themeRepository).deleteByReferenceIdAndReferenceType(ENV_ID, ThemeReferenceType.ENVIRONMENT);
@@ -644,6 +644,7 @@ public class DeleteEnvironmentCommandHandlerTest {
         verify(subscriptionFormRepository).deleteByEnvironmentId(ENV_ID);
         verify(secretRepository).deleteByEnvironmentId(ENV_ID);
         verify(credentialRepository).deleteByEnvironmentId(ENV_ID);
+        verify(liveSessionRepository).deleteByEnvironmentId(ENV_ID);
     }
 
     @Test
@@ -713,6 +714,18 @@ public class DeleteEnvironmentCommandHandlerTest {
     }
 
     @Test
+    public void should_keep_the_environment_when_its_live_sessions_cannot_be_deleted() throws Exception {
+        doThrow(new TechnicalException("delete failed")).when(liveSessionRepository).deleteByEnvironmentId(ENV_ID);
+
+        DeleteEnvironmentReply reply = cut
+            .handle(new DeleteEnvironmentCommand(new DeleteEnvironmentCommandPayload("delete-env", ENV_ID, COCKPIT_USER_ID)))
+            .blockingGet();
+
+        assertEquals(CommandStatus.ERROR, reply.getCommandStatus());
+        verify(environmentService, never()).delete(ENV_ID);
+    }
+
+    @Test
     public void should_skip_portal_page_content_delete_when_portalPageContentId_cannot_be_extracted() throws Exception {
         // override navigation items to provide an item without portalPageContentId in configuration
         when(portalNavigationItemRepository.findAllByOrganizationIdAndEnvironmentId(ORG_ID, ENV_ID)).thenReturn(
@@ -772,6 +785,7 @@ public class DeleteEnvironmentCommandHandlerTest {
     }
 
     private void verifyDeleteApi(ExecutionContext executionContext, String apiId) throws TechnicalException {
+        verify(alertService).deleteAll(AlertReferenceType.API, apiId);
         verify(membershipRepository).deleteByReferenceIdAndReferenceType(apiId, MembershipReferenceType.API);
         verify(genericNotificationConfigRepository).deleteByReferenceIdAndReferenceType(apiId, NotificationReferenceType.API);
         verify(searchEngineService).delete(executionContext, ApiEntity.builder().id(apiId).build());

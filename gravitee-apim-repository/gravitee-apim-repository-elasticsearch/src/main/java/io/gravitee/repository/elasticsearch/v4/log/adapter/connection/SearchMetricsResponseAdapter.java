@@ -70,7 +70,8 @@ public class SearchMetricsResponseAdapter {
             .errorKey(asTextOrNull(json.get(ERROR_KEY)))
             .errorComponentName(asTextOrNull(json.get(ERROR_COMPONENT_NAME)))
             .errorComponentType(asTextOrNull(json.get(ERROR_COMPONENT_TYPE)))
-            .additionalMetrics(asMapOrNull(json.get(ADDITIONAL_METRICS)));
+            .additionalMetrics(asMapOrNull(json.get(ADDITIONAL_METRICS)))
+            .customMetrics(asFlatTextMapOrNull(json.get(CUSTOM), id));
 
         if (index.contains(Type.REQUEST.getType())) {
             return metrics
@@ -79,6 +80,7 @@ public class SearchMetricsResponseAdapter {
                 .apiId(asTextOrNull(json.get(RequestV2MetricsV4Fields.API_ID.v2Request())))
                 .planId(asTextOrNull(json.get(RequestV2MetricsV4Fields.PLAN_ID.v2Request())))
                 .clientIdentifier(asTextOrNull(json.get(RequestV2MetricsV4Fields.CLIENT_IDENTIFIER.v2Request())))
+                .user(asTextOrNull(json.get(RequestV2MetricsV4Fields.USER.v2Request())))
                 .transactionId(asTextOrNull(json.get(RequestV2MetricsV4Fields.TRANSACTION_ID.v2Request())))
                 .method(HttpMethod.get(asIntOr(json.get(RequestV2MetricsV4Fields.HTTP_METHOD.v2Request()), 0)))
                 .requestEnded(true)
@@ -94,6 +96,7 @@ public class SearchMetricsResponseAdapter {
             .apiId(asTextOrNull(json.get(RequestV2MetricsV4Fields.API_ID.v4Metrics())))
             .planId(asTextOrNull(json.get(RequestV2MetricsV4Fields.PLAN_ID.v4Metrics())))
             .clientIdentifier(asTextOrNull(json.get(RequestV2MetricsV4Fields.CLIENT_IDENTIFIER.v4Metrics())))
+            .user(asTextOrNull(json.get(RequestV2MetricsV4Fields.USER.v4Metrics())))
             .transactionId(asTextOrNull(json.get(RequestV2MetricsV4Fields.TRANSACTION_ID.v4Metrics())))
             .traceId(asTextOrNull(json.get(RequestV2MetricsV4Fields.TRACE_ID.v4Metrics())))
             .method(HttpMethod.get(asIntOr(json.get(RequestV2MetricsV4Fields.HTTP_METHOD.v4Metrics()), 0)))

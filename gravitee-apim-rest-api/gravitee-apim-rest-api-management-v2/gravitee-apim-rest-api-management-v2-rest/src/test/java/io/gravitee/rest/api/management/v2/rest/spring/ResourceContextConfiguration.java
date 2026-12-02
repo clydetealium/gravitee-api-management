@@ -53,6 +53,7 @@ import io.gravitee.apim.core.analytics.domain_service.AiWorkspaceAnalyticsApisDo
 import io.gravitee.apim.core.analytics_engine.domain_service.AnalyticsQueryContextLoaderResolver;
 import io.gravitee.apim.core.analytics_engine.domain_service.AnalyticsQueryValidator;
 import io.gravitee.apim.core.analytics_engine.domain_service.BucketNamesPostProcessor;
+import io.gravitee.apim.core.analytics_engine.domain_service.EndUserDisplaySettingDomainService;
 import io.gravitee.apim.core.analytics_engine.domain_service.FilterValueNameResolver;
 import io.gravitee.apim.core.analytics_engine.domain_service.QueryFilterTransformer;
 import io.gravitee.apim.core.analytics_engine.domain_service.UnitEnrichmentPostProcessor;
@@ -221,10 +222,13 @@ import io.gravitee.apim.core.policy.domain_service.PolicyValidationDomainService
 import io.gravitee.apim.core.portal.crud_service.PortalCrudService;
 import io.gravitee.apim.core.portal.domain_service.DefaultPortalDomainService;
 import io.gravitee.apim.core.portal.domain_service.NavigationPortalDomainService;
+import io.gravitee.apim.core.portal.domain_service.PortalAddressDomainService;
 import io.gravitee.apim.core.portal.domain_service.PortalAutomationScopeDomainService;
 import io.gravitee.apim.core.portal.domain_service.PortalContentOwnershipDomainService;
 import io.gravitee.apim.core.portal.domain_service.PortalUrlDomainService;
 import io.gravitee.apim.core.portal.domain_service.ValidatePortalDomainService;
+import io.gravitee.apim.core.portal.use_case.DeleteManagedPortalUseCase;
+import io.gravitee.apim.core.portal_listing.crud_service.PortalListingCrudService;
 import io.gravitee.apim.core.portal_listing.domain_service.ValidatePortalListingDomainService;
 import io.gravitee.apim.core.portal_page.crud_service.PortalNavigationItemCrudService;
 import io.gravitee.apim.core.portal_page.crud_service.PortalPageContentCrudService;
@@ -246,6 +250,7 @@ import io.gravitee.apim.core.portal_page.domain_service.PortalNavigationItemSour
 import io.gravitee.apim.core.portal_page.domain_service.PortalNavigationItemValidatorService;
 import io.gravitee.apim.core.portal_page.domain_service.PortalNavigationSourcedItemsDomainService;
 import io.gravitee.apim.core.portal_page.domain_service.PortalPageContentValidatorService;
+import io.gravitee.apim.core.portal_page.domain_service.PortalStarterContentDomainService;
 import io.gravitee.apim.core.portal_page.query_service.PortalNavigationItemsQueryService;
 import io.gravitee.apim.core.portal_page.query_service.PortalPageContentQueryService;
 import io.gravitee.apim.core.portal_page.service_provider.PortalNavigationTemplatingService;
@@ -259,6 +264,7 @@ import io.gravitee.apim.core.portal_page.use_case.GetPortalPageContentUseCase;
 import io.gravitee.apim.core.portal_page.use_case.ImportPortalNavigationUseCase;
 import io.gravitee.apim.core.portal_page.use_case.ListApiDocumentationUseCase;
 import io.gravitee.apim.core.portal_page.use_case.ListApiPublishLocationsUseCase;
+import io.gravitee.apim.core.portal_page.use_case.ListApiPublishPortalsUseCase;
 import io.gravitee.apim.core.portal_page.use_case.ListPortalNavigationItemsForPortalUseCase;
 import io.gravitee.apim.core.portal_page.use_case.PublishApiToPortalUseCase;
 import io.gravitee.apim.core.portal_page.use_case.SeedDefaultPagesForPortalNavigationItemsUseCase;
@@ -271,6 +277,7 @@ import io.gravitee.apim.core.promotion.use_case.CreatePromotionUseCase;
 import io.gravitee.apim.core.promotion.use_case.ProcessPromotionUseCase;
 import io.gravitee.apim.core.resource.domain_service.ValidateResourceDomainService;
 import io.gravitee.apim.core.sanitizer.HtmlSanitizer;
+import io.gravitee.apim.core.secret.domain_service.SecretReferencePermissionDomainService;
 import io.gravitee.apim.core.shared_policy_group.crud_service.SharedPolicyGroupCrudService;
 import io.gravitee.apim.core.shared_policy_group.use_case.CreateSharedPolicyGroupUseCase;
 import io.gravitee.apim.core.shared_policy_group.use_case.DeleteSharedPolicyGroupUseCase;
@@ -370,12 +377,14 @@ import io.gravitee.rest.api.service.impl.configuration.application.ApplicationTy
 import io.gravitee.rest.api.service.spring.ImportConfiguration;
 import io.gravitee.rest.api.service.v4.ApiDuplicateService;
 import io.gravitee.rest.api.service.v4.ApiLicenseService;
+import io.gravitee.rest.api.service.v4.ApiProductAuthorizationService;
 import io.gravitee.rest.api.service.v4.ApiWorkflowStateService;
 import io.gravitee.rest.api.service.v4.EndpointConnectorPluginService;
 import io.gravitee.rest.api.service.v4.EntrypointConnectorPluginService;
 import io.gravitee.rest.api.service.v4.PlanSearchService;
 import io.gravitee.rest.api.service.v4.PlanService;
 import io.gravitee.rest.api.service.v4.PolicyPluginService;
+import io.gravitee.rest.api.service.v4.impl.ApiProductAuthorizationServiceImpl;
 import io.vertx.rxjava3.core.Vertx;
 import java.util.List;
 import org.springframework.context.annotation.Bean;
@@ -471,6 +480,11 @@ public class ResourceContextConfiguration {
     @Bean
     public io.gravitee.rest.api.service.v4.ApiAuthorizationService apiAuthorizationServiceV4() {
         return mock(io.gravitee.rest.api.service.v4.ApiAuthorizationService.class);
+    }
+
+    @Bean
+    public ApiProductAuthorizationService apiProductAuthorizationService() {
+        return new ApiProductAuthorizationServiceImpl();
     }
 
     @Bean
@@ -1249,6 +1263,11 @@ public class ResourceContextConfiguration {
     }
 
     @Bean
+    public SecretReferencePermissionDomainService secretReferencePermissionDomainService() {
+        return mock(SecretReferencePermissionDomainService.class);
+    }
+
+    @Bean
     public ValidateKafkaClusterBindingDomainService validateKafkaClusterBindingDomainService() {
         return mock(ValidateKafkaClusterBindingDomainService.class);
     }
@@ -1581,12 +1600,14 @@ public class ResourceContextConfiguration {
     public UnpublishApiFromPortalUseCase unpublishApiFromPortalUseCase(
         ApiOwnedNavigationDomainService apiOwnedNavigationDomainService,
         PortalNavigationItemValidatorService portalNavigationItemValidatorService,
-        PortalNavigationItemDomainService portalNavigationItemDomainService
+        PortalNavigationItemDomainService portalNavigationItemDomainService,
+        NavigationPortalDomainService navigationPortalDomainService
     ) {
         return new UnpublishApiFromPortalUseCase(
             apiOwnedNavigationDomainService,
             portalNavigationItemValidatorService,
-            portalNavigationItemDomainService
+            portalNavigationItemDomainService,
+            navigationPortalDomainService
         );
     }
 
@@ -1594,18 +1615,28 @@ public class ResourceContextConfiguration {
     public PublishApiToPortalUseCase publishApiToPortalUseCase(
         ApiOwnedNavigationDomainService apiOwnedNavigationDomainService,
         PortalNavigationItemValidatorService portalNavigationItemValidatorService,
-        PortalNavigationItemDomainService portalNavigationItemDomainService
+        PortalNavigationItemDomainService portalNavigationItemDomainService,
+        NavigationPortalDomainService navigationPortalDomainService
     ) {
         return new PublishApiToPortalUseCase(
             apiOwnedNavigationDomainService,
             portalNavigationItemValidatorService,
-            portalNavigationItemDomainService
+            portalNavigationItemDomainService,
+            navigationPortalDomainService
         );
     }
 
     @Bean
-    public ListApiPublishLocationsUseCase listApiPublishLocationsUseCase(ApiOwnedNavigationDomainService apiOwnedNavigationDomainService) {
-        return new ListApiPublishLocationsUseCase(apiOwnedNavigationDomainService);
+    public ListApiPublishPortalsUseCase listApiPublishPortalsUseCase(NavigationPortalDomainService navigationPortalDomainService) {
+        return new ListApiPublishPortalsUseCase(navigationPortalDomainService);
+    }
+
+    @Bean
+    public ListApiPublishLocationsUseCase listApiPublishLocationsUseCase(
+        ApiOwnedNavigationDomainService apiOwnedNavigationDomainService,
+        NavigationPortalDomainService navigationPortalDomainService
+    ) {
+        return new ListApiPublishLocationsUseCase(apiOwnedNavigationDomainService, navigationPortalDomainService);
     }
 
     @Bean
@@ -1754,13 +1785,37 @@ public class ResourceContextConfiguration {
     }
 
     @Bean
+    public DeleteManagedPortalUseCase deleteManagedPortalUseCase(
+        PortalCrudServiceInMemory portals,
+        PortalNavigationItemsQueryService navigationQuery,
+        PortalNavigationItemCrudService navigationCrud,
+        PortalPageContentCrudService contentCrud,
+        PortalPageContentQueryService contentQuery,
+        ApiOwnedNavigationDomainService apiNavigation,
+        PortalListingCrudService listings,
+        PortalAddressDomainService portalAddressDomainService
+    ) {
+        return new DeleteManagedPortalUseCase(
+            portals,
+            navigationQuery,
+            navigationCrud,
+            contentCrud,
+            contentQuery,
+            apiNavigation,
+            listings,
+            portalAddressDomainService
+        );
+    }
+
+    @Bean
     public DefaultPortalDomainService defaultPortalDomainService(
         PortalCrudServiceInMemory portalCrudService,
-        PortalNavigationItemCrudService navigationItemCrudService
+        PortalNavigationItemCrudService navigationItemCrudService,
+        PortalAddressDomainService portalAddressDomainService
     ) {
         return new DefaultPortalDomainService(
             portalCrudService,
-            mock(PortalUrlDomainService.class),
+            portalAddressDomainService,
             new PortalContentOwnershipDomainService(portalCrudService, navigationItemCrudService)
         );
     }
@@ -1799,6 +1854,11 @@ public class ResourceContextConfiguration {
     @Bean
     public CreateDefaultPortalNavigationItemsUseCase createDefaultPortalNavigationItemsUseCase() {
         return mock(CreateDefaultPortalNavigationItemsUseCase.class);
+    }
+
+    @Bean
+    public PortalStarterContentDomainService portalStarterContentDomainService() {
+        return mock(PortalStarterContentDomainService.class);
     }
 
     @Bean
@@ -1919,9 +1979,10 @@ public class ResourceContextConfiguration {
 
     @Bean
     public GetAnalyticsFilterDefinitionsUseCase getAnalyticsFilterDefinitionsUseCase(
-        AnalyticsDefinitionQueryService analyticsDefinitionQueryService
+        AnalyticsDefinitionQueryService analyticsDefinitionQueryService,
+        EndUserDisplaySettingDomainService endUserDisplaySettingDomainService
     ) {
-        return new GetAnalyticsFilterDefinitionsUseCase(analyticsDefinitionQueryService);
+        return new GetAnalyticsFilterDefinitionsUseCase(analyticsDefinitionQueryService, endUserDisplaySettingDomainService);
     }
 
     @Bean
@@ -1942,7 +2003,8 @@ public class ResourceContextConfiguration {
         AnalyticsQueryContextLoaderResolver analyticsQueryContextLoader,
         io.gravitee.apim.core.application.query_service.ApplicationQueryService applicationQueryService,
         io.gravitee.apim.core.plan.query_service.PlanQueryService planQueryService,
-        io.gravitee.apim.core.api_product.query_service.ApiProductQueryService apiProductQueryService
+        io.gravitee.apim.core.api_product.query_service.ApiProductQueryService apiProductQueryService,
+        EndUserDisplaySettingDomainService endUserDisplaySettingDomainService
     ) {
         return new GetFilterValuesUseCase(
             analyticsDefinitionQueryService,
@@ -1953,7 +2015,8 @@ public class ResourceContextConfiguration {
             planQueryService,
             apiProductQueryService,
             mock(AiWorkspaceAnalyticsApisDomainService.class),
-            new AnalyticsQueryContextProvider(List.of())
+            new AnalyticsQueryContextProvider(List.of()),
+            endUserDisplaySettingDomainService
         );
     }
 

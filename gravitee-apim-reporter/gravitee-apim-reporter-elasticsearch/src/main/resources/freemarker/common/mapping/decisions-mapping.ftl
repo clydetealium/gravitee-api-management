@@ -55,6 +55,15 @@
                 "type": "text"
             }
         }
+    },
+    {
+        "matched_rule_annotations": {
+            "path_match": "matched-rules.annotations.*",
+            "mapping": {
+                "type": "keyword",
+                "ignore_above": 1024
+            }
+        }
     }
 ],
 "properties": {
@@ -167,13 +176,7 @@
             "id": { "type": "keyword" },
             "name": { "type": "keyword" },
             "version": { "type": "keyword" },
-            "effect": { "type": "keyword" },
-            "annotations": {
-                "properties": {
-                    "guardrail": { "type": "keyword" },
-                    "location": { "type": "keyword" }
-                }
-            }
+            "effect": { "type": "keyword" }
         }
     },
     "transformed": {

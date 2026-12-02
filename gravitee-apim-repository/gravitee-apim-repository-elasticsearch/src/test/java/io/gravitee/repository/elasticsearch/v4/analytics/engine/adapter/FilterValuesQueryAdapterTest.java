@@ -28,6 +28,8 @@ import java.util.Set;
 import org.junit.jupiter.api.DisplayNameGeneration;
 import org.junit.jupiter.api.DisplayNameGenerator;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 @DisplayNameGeneration(DisplayNameGenerator.ReplaceUnderscores.class)
 class FilterValuesQueryAdapterTest {
@@ -95,16 +97,60 @@ class FilterValuesQueryAdapterTest {
     }
 
     @Test
-    void should_include_term_query_for_search_pattern() {
-        var query = FilterValuesQuery.builder().esFieldName("gateway").size(10).searchPattern("gw-1").build();
+    void should_match_the_values_starting_with_the_search_pattern_whatever_their_case() {
+        var query = FilterValuesQuery.builder().esFieldName("custom.customer_tier").size(10).searchPattern("plat").build();
 
         var result = new JsonObject(adapter.adapt(query));
         var boolFilter = result.getJsonObject("query").getJsonObject("bool").getJsonArray("filter");
-        assertThat(boolFilter).hasSize(1);
 
-        var term = boolFilter.getJsonObject(0).getJsonObject("term").getJsonObject("gateway");
-        assertThat(term.getString("value")).isEqualTo("gw-1");
-        assertThat(term.getBoolean("case_insensitive")).isTrue();
+        assertThat(boolFilter).containsExactly(
+            JsonObject.of("prefix", JsonObject.of("custom.customer_tier", JsonObject.of("value", "plat", "case_insensitive", true)))
+        );
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "127.0.0.1", "192.168.65.1", "::1", "2001:db8::8a2e:370:7334" })
+    void should_look_up_a_full_address_exactly_on_an_ip_field(String typed) {
+        var query = FilterValuesQuery.builder().esFieldName("remote-address").size(10).searchPattern(typed).build();
+
+        var boolFilter = new JsonObject(adapter.adapt(query)).getJsonObject("query").getJsonObject("bool").getJsonArray("filter");
+
+        assertThat(boolFilter).containsExactly(JsonObject.of("term", JsonObject.of("remote-address", typed)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "127",
+            "127.0.0.",
+            "192.168",
+            "abc",
+            "999.1.1.1",
+            "1.2.3.4.5",
+            "::1x",
+            "localhost",
+            ".:1",
+            "fe80::1%en0",
+            "10.0.0.0/8",
+            "010.0.0.1",
+            "example.com",
+        }
+    )
+    void should_offer_no_value_for_anything_but_a_full_address_on_an_ip_field(String typed) {
+        var query = FilterValuesQuery.builder().esFieldName("remote-address").size(10).searchPattern(typed).build();
+
+        var boolFilter = new JsonObject(adapter.adapt(query)).getJsonObject("query").getJsonObject("bool").getJsonArray("filter");
+
+        assertThat(boolFilter).containsExactly(JsonObject.of("match_none", JsonObject.of()));
+    }
+
+    @Test
+    void should_send_no_value_clause_for_a_blank_search_pattern() {
+        var query = FilterValuesQuery.builder().esFieldName("custom.customer_tier").size(10).searchPattern("  ").build();
+
+        var result = new JsonObject(adapter.adapt(query));
+
+        assertThat(result.getJsonObject("query")).isNull();
     }
 
     @Test
@@ -124,9 +170,9 @@ class FilterValuesQueryAdapterTest {
         var range = boolFilter.getJsonObject(0).getJsonObject("range").getJsonObject("@timestamp");
         assertThat(range.getLong("gte")).isEqualTo(1704067200000L);
 
-        var term = boolFilter.getJsonObject(1).getJsonObject("term").getJsonObject("gateway");
-        assertThat(term.getString("value")).isEqualTo("prod");
-        assertThat(term.getBoolean("case_insensitive")).isTrue();
+        var prefix = boolFilter.getJsonObject(1).getJsonObject("prefix").getJsonObject("gateway");
+        assertThat(prefix.getString("value")).isEqualTo("prod");
+        assertThat(prefix.getBoolean("case_insensitive")).isTrue();
     }
 
     @Test
@@ -158,6 +204,26 @@ class FilterValuesQueryAdapterTest {
             EntrypointScopeClause.apisOrEntrypoints(
                 JsonObject.of("terms", JsonObject.of("api-id", new JsonArray(List.of("studio")))),
                 List.of("mcp")
+            )
+        );
+    }
+
+    /** The message documents are read as the analytics engine reads them: a traffic scope keeps its API arm only. */
+    @Test
+    void should_keep_only_the_api_arm_of_the_traffic_scope_on_the_message_documents() {
+        var query = FilterValuesQuery.builder()
+            .esFieldName("connector-id")
+            .size(10)
+            .apiIds(Set.of("studio", "orders"))
+            .trafficScope(new TrafficScope(Set.of("studio"), Set.of("mcp")))
+            .build();
+
+        var boolFilter = new JsonObject(adapter.adaptOnMessages(query)).getJsonObject("query").getJsonObject("bool").getJsonArray("filter");
+
+        assertThat(boolFilter).hasSize(2);
+        assertThat(boolFilter.getJsonObject(1)).isEqualTo(
+            EntrypointScopeClause.trafficScopeApis(new TrafficScope(Set.of("studio"), Set.of("mcp")), apiIds ->
+                JsonObject.of("terms", JsonObject.of("api-id", new JsonArray(apiIds)))
             )
         );
     }
@@ -253,7 +319,7 @@ class FilterValuesQueryAdapterTest {
         assertThat(boolFilter).hasSize(3);
 
         assertThat(boolFilter.getJsonObject(0).getJsonObject("range")).isNotNull();
-        assertThat(boolFilter.getJsonObject(1).getJsonObject("term")).isNotNull();
+        assertThat(boolFilter.getJsonObject(1).getJsonObject("prefix")).isNotNull();
         assertThat(boolFilter.getJsonObject(2).getJsonObject("terms").getJsonArray("api-id")).containsExactly("api-1");
     }
 }

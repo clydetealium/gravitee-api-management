@@ -46,13 +46,20 @@
 { "gateway": "2c99d50d-d318-42d3-99d5-0dd31862d3d2", "@timestamp": "${dateToday}T07:10:00.000Z", "request-id": "d4f8a2e1-9b3c-4e7f-b8a2-e19b3c4e7f01", "client-identifier": "12ca17b49af2289436f303e0166030a21e525d266e209267433801a8fd4071a0", "transaction-id": "d4f8a2e1-9b3c-4e7f-b8a2-e19b3c4e7f01", "api-id": "b7e3f1a2-8c4d-4f9e-a3f1-a28c4d4f9e7b", "plan-id": "733b78f1-1a16-4c16-bb78-f11a16ac1693", "application-id": "613dc986-41ce-4b5b-bdc9-8641cedb5bdb", "subscription-id": "127.0.0.1", "http-method": 2, "local-address": "10.0.2.208", "remote-address": "127.0.0.1", "host": "apim-master-gateway.team-apim.gravitee.dev", "uri": "/no-entrypoint-api/", "path-info": "/", "user-agent": "", "request-ended": "true", "status": 401, "response-content-length": 60, "gateway-response-time-ms": 5 }
 <#-- Additional metric fields on some requests only, ten days back under an API of their own -->
 { "index" :{ ${indexNameDaysAgo["10"]}, "_id": "am-001"}}
-{ "entrypoint-id": "http-proxy", "@timestamp": "${dateDaysAgo["10"]}T08:01:00.000Z", "request-id": "am-001", "api-id": "additional-metrics-api-001", "status": 200, "gateway-response-time-ms": 10, "additional-metrics": { "keyword_fraud-check_tier": "high", "long_failover_count": 0, "double_fraud-check_score": 0.9, "bool_cache_hit": true } }
+{ "entrypoint-id": "http-proxy", "@timestamp": "${dateDaysAgo["10"]}T08:01:00.000Z", "request-id": "am-001", "api-id": "additional-metrics-api-001", "status": 200, "gateway-response-time-ms": 10, "additional-metrics": { "keyword_fraud-check_tier": "high", "long_failover_count": 0, "double_fraud-check_score": 0.9, "bool_cache_hit": true }, "custom": { "fraud-tier": "gold", "merchant-id": "m-1", "keyword_fraud-check_tier": "spoofed" } }
 { "index" :{ ${indexNameDaysAgo["10"]}, "_id": "am-002"}}
-{ "entrypoint-id": "http-proxy", "@timestamp": "${dateDaysAgo["10"]}T08:02:00.000Z", "request-id": "am-002", "api-id": "additional-metrics-api-001", "status": 200, "gateway-response-time-ms": 20, "additional-metrics": { "keyword_fraud-check_tier": "high", "long_failover_count": 2, "double_fraud-check_score": 0.4, "bool_cache_hit": false } }
+{ "entrypoint-id": "http-proxy", "@timestamp": "${dateDaysAgo["10"]}T08:02:00.000Z", "request-id": "am-002", "api-id": "additional-metrics-api-001", "status": 200, "gateway-response-time-ms": 20, "additional-metrics": { "keyword_fraud-check_tier": "high", "long_failover_count": 2, "double_fraud-check_score": 0.4, "bool_cache_hit": false }, "custom": { "fraud-tier": "gold", "merchant-id": "m-2" } }
 { "index" :{ ${indexNameDaysAgo["10"]}, "_id": "am-003"}}
-{ "entrypoint-id": "http-proxy", "@timestamp": "${dateDaysAgo["10"]}T08:03:00.000Z", "request-id": "am-003", "api-id": "additional-metrics-api-001", "status": 200, "gateway-response-time-ms": 30, "additional-metrics": { "keyword_fraud-check_tier": "low", "long_failover_count": 5, "double_fraud-check_score": 0.1, "bool_cache_hit": true } }
+{ "entrypoint-id": "http-proxy", "@timestamp": "${dateDaysAgo["10"]}T08:03:00.000Z", "request-id": "am-003", "api-id": "additional-metrics-api-001", "status": 200, "gateway-response-time-ms": 30, "additional-metrics": { "keyword_fraud-check_tier": "low", "long_failover_count": 5, "double_fraud-check_score": 0.1, "bool_cache_hit": true }, "custom": { "fraud-tier": "silver", "merchant-id": "m-1", "order": { "channel": "web" } } }
 { "index" :{ ${indexNameDaysAgo["10"]}, "_id": "am-004"}}
 { "entrypoint-id": "http-proxy", "@timestamp": "${dateDaysAgo["10"]}T08:04:00.000Z", "request-id": "am-004", "api-id": "additional-metrics-api-001", "status": 500, "gateway-response-time-ms": 40, "additional-metrics": {  } }
+<#-- Custom metrics (assign-metrics) next to additional metrics, ten days back under an API of their own -->
+{ "index" :{ ${indexNameDaysAgo["10"]}, "_id": "cm-log-001"}}
+{ "entrypoint-id": "http-proxy", "@timestamp": "${dateDaysAgo["10"]}T07:01:00.000Z", "request-id": "cm-log-001", "api-id": "custom-metrics-logs-api-001", "status": 200, "gateway-response-time-ms": 10, "custom": { "customer.tier": "gold", "region": "eu-west" }, "additional-metrics": { "keyword_fraud-check_tier": "high" } }
+{ "index" :{ ${indexNameDaysAgo["10"]}, "_id": "cm-log-002"}}
+{ "entrypoint-id": "http-proxy", "@timestamp": "${dateDaysAgo["10"]}T07:02:00.000Z", "request-id": "cm-log-002", "api-id": "custom-metrics-logs-api-001", "status": 200, "gateway-response-time-ms": 20, "custom": { "order": { "channel": "web" } } }
+{ "index" :{ ${indexNameDaysAgo["10"]}, "_id": "cm-log-003"}}
+{ "entrypoint-id": "http-proxy", "@timestamp": "${dateDaysAgo["10"]}T07:03:00.000Z", "request-id": "cm-log-003", "api-id": "custom-metrics-logs-api-001", "status": 200, "gateway-response-time-ms": 30, "additional-metrics": { "keyword_fraud-check_tier": "low" } }
 <#-- LLM requests, ten days back under an API of their own: lp-004 carries no value, lp-003 and lp-005 one side only -->
 { "index" :{ ${indexNameDaysAgo["10"]}, "_id": "lp-001"}}
 { "entrypoint-id": "http-proxy", "@timestamp": "${dateDaysAgo["10"]}T08:01:00.000Z", "request-id": "lp-001", "api-id": "llm-measures-api-001", "status": 200, "endpoint-response-time-ms": 100, "additional-metrics": { "keyword_llm-proxy_model": "gpt-4", "long_llm-proxy_tokens-sent": 100, "long_llm-proxy_tokens-received": 200, "double_llm-proxy_sent-cost": 0.001, "double_llm-proxy_received-cost": 0.002 } }
@@ -164,11 +171,11 @@
 { "entrypoint-id": "authzen", "gateway": "2c99d50d-d318-42d3-99d5-0dd31862d3d2", "@timestamp": "${dateToday}T10:07:00.000Z", "request-id": "authzen-top-list-004-search", "transaction-id": "authzen-top-list-004-search", "api-id": "authz-traffic-api-top-list", "plan-id": "authz-traffic-plan-001", "application-id": "authz-traffic-app-001", "subscription-id": "127.0.0.1", "http-method": 2, "local-address": "10.0.2.208", "remote-address": "127.0.0.1", "host": "apim-master-gateway.team-apim.gravitee.dev", "uri": "/authzen/subject/search", "path-info": "/subject/search", "user-agent": "", "request-ended": "true", "status": 200, "response-content-length": 64, "gateway-response-time-ms": 8, "additional-metrics": { "keyword_authz_operation": "search", "keyword_authz_search-type": "subject", "keyword_authz_subject-id": "alice", "keyword_authz_subject-type": "User", "keyword_authz_action": "read" } }
 <#-- Additional metric discovery: two environments sharing the indexes, more than ten days back -->
 { "index" :{ ${indexNameDaysAgo["11"]}, "_id": "disc-a1"}}
-{ "entrypoint-id": "http-proxy", "@timestamp": "${dateDaysAgo["11"]}T08:00:00.000Z", "request-id": "disc-a1", "api-id": "additional-metric-discovery-api", "env-id": "discovery-env-a", "status": 200, "additional-metrics": { "long_failover_count": 2, "keyword_mcp-proxy_tools/call": "search" } }
+{ "entrypoint-id": "http-proxy", "@timestamp": "${dateDaysAgo["11"]}T08:00:00.000Z", "request-id": "disc-a1", "api-id": "additional-metric-discovery-api", "env-id": "discovery-env-a", "status": 200, "additional-metrics": { "long_failover_count": 2, "keyword_mcp-proxy_tools/call": "search" }, "custom": { "fraud-tier": "gold", "keyword_fraud-check_tier": "spoofed", "order": { "channel": "web" } } }
 { "index" :{ ${indexNameDaysAgo["11"]}, "_id": "disc-a2"}}
 { "entrypoint-id": "http-proxy", "@timestamp": "${dateDaysAgo["11"]}T08:05:00.000Z", "request-id": "disc-a2", "api-id": "additional-metric-discovery-api", "env-id": "discovery-env-a", "status": 200, "additional-metrics": { "long_failover_count": 1 } }
 { "index" :{ ${indexNameDaysAgo["13"]}, "_id": "disc-a3"}}
-{ "entrypoint-id": "http-proxy", "@timestamp": "${dateDaysAgo["13"]}T08:00:00.000Z", "request-id": "disc-a3", "api-id": "additional-metric-discovery-api", "env-id": "discovery-env-a", "status": 200, "additional-metrics": { "keyword_fraud-check_tier": "high", "bool_cache_hit": true, "double_custom_basket-value": 12.5, "long_written-as-float": 1.5 } }
+{ "entrypoint-id": "http-proxy", "@timestamp": "${dateDaysAgo["13"]}T08:00:00.000Z", "request-id": "disc-a3", "api-id": "additional-metric-discovery-api", "env-id": "discovery-env-a", "status": 200, "additional-metrics": { "keyword_fraud-check_tier": "high", "bool_cache_hit": true, "double_custom_basket-value": 12.5, "long_written-as-float": 1.5 }, "custom": { "merchant-id": "m-1", "signup-date": "2026-01-01" } }
 { "index" :{ ${indexNameDaysAgo["45"]}, "_id": "disc-a4"}}
 { "entrypoint-id": "http-proxy", "@timestamp": "${dateDaysAgo["45"]}T08:00:00.000Z", "request-id": "disc-a4", "api-id": "additional-metric-discovery-api", "env-id": "discovery-env-a", "status": 200, "additional-metrics": { "keyword_stale_key": "old" } }
 { "index" :{ ${indexNameDaysAgo["11"]}, "_id": "disc-a5"}}
@@ -176,10 +183,46 @@
 { "index" :{ ${indexNameDaysAgo["40"]}, "_id": "disc-a6"}}
 { "entrypoint-id": "http-proxy", "@timestamp": "${dateDaysAgo["40"]}T08:00:00.000Z", "request-id": "disc-a6", "api-id": "additional-metric-discovery-api", "env-id": "discovery-env-a", "status": 200, "additional-metrics": { "long_retyped-before-the-window": 2.5, "long_typed-alike-before-the-window": 2 } }
 { "index" :{ ${indexNameDaysAgo["12"]}, "_id": "disc-b1"}}
-{ "entrypoint-id": "http-proxy", "@timestamp": "${dateDaysAgo["12"]}T08:00:00.000Z", "request-id": "disc-b1", "api-id": "additional-metric-discovery-api", "env-id": "discovery-env-b", "status": 200, "additional-metrics": { "long_only-in-b": 3, "keyword_fraud-check_tier": "low" } }
+{ "entrypoint-id": "http-proxy", "@timestamp": "${dateDaysAgo["12"]}T08:00:00.000Z", "request-id": "disc-b1", "api-id": "additional-metric-discovery-api", "env-id": "discovery-env-b", "status": 200, "additional-metrics": { "long_only-in-b": 3, "keyword_fraud-check_tier": "low" }, "custom": { "only-in-b": "x" } }
 { "index" :{ ${indexNameToday}, "_id": "d6e7f8a9-0000-4000-8000-000000000101:open"}}
 { "entrypoint-id": "http-get", "gateway": "2c99d50d-d318-42d3-99d5-0dd31862d3d2", "@timestamp": "${dateToday}T08:00:00.000Z", "request-id": "d6e7f8a9-0000-4000-8000-000000000101", "transaction-id": "d6e7f8a9-0000-4000-8000-000000000101", "api-id": "c3d4e5f6-0000-4000-8000-0000000000e5", "plan-id": "d4e5f6a7-0000-4000-8000-0000000000f6", "application-id": "e5f6a7b8-0000-4000-8000-0000000000a7", "local-address": "10.0.2.208", "remote-address": "127.0.0.1", "host": "apim-master-gateway.team-apim.gravitee.dev", "uri": "/message-api", "path-info": "/message-api", "user-agent": "", "request-ended": "false", "connection-phase": "open", "status": 200, "response-content-length": 0, "gateway-response-time-ms": 0, "endpoint-response-time-ms": 0, "gateway-latency-ms": 0 }
 { "index" :{ ${indexNameToday}, "_id": "d6e7f8a9-0000-4000-8000-000000000101"}}
 { "entrypoint-id": "http-get", "gateway": "2c99d50d-d318-42d3-99d5-0dd31862d3d2", "@timestamp": "${dateToday}T08:00:00.000Z", "request-id": "d6e7f8a9-0000-4000-8000-000000000101", "transaction-id": "d6e7f8a9-0000-4000-8000-000000000101", "api-id": "c3d4e5f6-0000-4000-8000-0000000000e5", "plan-id": "d4e5f6a7-0000-4000-8000-0000000000f6", "application-id": "e5f6a7b8-0000-4000-8000-0000000000a7", "local-address": "10.0.2.208", "remote-address": "127.0.0.1", "host": "apim-master-gateway.team-apim.gravitee.dev", "uri": "/message-api", "path-info": "/message-api", "user-agent": "", "request-ended": "true", "connection-phase": "end", "status": 200, "response-content-length": 50, "gateway-response-time-ms": 1000, "endpoint-response-time-ms": 900, "gateway-latency-ms": 100 }
 { "index" :{ ${indexNameToday}, "_id": "d6e7f8a9-0000-4000-8000-000000000102:open"}}
 { "entrypoint-id": "http-get", "gateway": "2c99d50d-d318-42d3-99d5-0dd31862d3d2", "@timestamp": "${dateToday}T08:30:00.000Z", "request-id": "d6e7f8a9-0000-4000-8000-000000000102", "transaction-id": "d6e7f8a9-0000-4000-8000-000000000102", "api-id": "c3d4e5f6-0000-4000-8000-0000000000e5", "plan-id": "d4e5f6a7-0000-4000-8000-0000000000f6", "application-id": "e5f6a7b8-0000-4000-8000-0000000000a7", "local-address": "10.0.2.208", "remote-address": "127.0.0.1", "host": "apim-master-gateway.team-apim.gravitee.dev", "uri": "/message-api", "path-info": "/message-api", "user-agent": "", "request-ended": "false", "connection-phase": "open", "status": 200, "response-content-length": 0, "gateway-response-time-ms": 0, "endpoint-response-time-ms": 0, "gateway-latency-ms": 0 }
+{ "index" :{ ${indexNameDaysAgo["14"]}, "_id": "ec-001"}}
+{ "entrypoint-id": "http-proxy", "@timestamp": "${dateDaysAgo["14"]}T08:01:00.000Z", "request-id": "ec-001", "api-id": "error-counts-api-001", "status": 200 }
+{ "index" :{ ${indexNameDaysAgo["14"]}, "_id": "ec-002"}}
+{ "entrypoint-id": "http-proxy", "@timestamp": "${dateDaysAgo["14"]}T08:02:00.000Z", "request-id": "ec-002", "api-id": "error-counts-api-001", "status": 200 }
+{ "index" :{ ${indexNameDaysAgo["14"]}, "_id": "ec-003"}}
+{ "entrypoint-id": "http-proxy", "@timestamp": "${dateDaysAgo["14"]}T08:03:00.000Z", "request-id": "ec-003", "api-id": "error-counts-api-001", "status": 200 }
+{ "index" :{ ${indexNameDaysAgo["14"]}, "_id": "ec-004"}}
+{ "entrypoint-id": "http-proxy", "@timestamp": "${dateDaysAgo["14"]}T08:04:00.000Z", "request-id": "ec-004", "api-id": "error-counts-api-001", "status": 302 }
+{ "index" :{ ${indexNameDaysAgo["14"]}, "_id": "ec-005"}}
+{ "entrypoint-id": "http-proxy", "@timestamp": "${dateDaysAgo["14"]}T08:05:00.000Z", "request-id": "ec-005", "api-id": "error-counts-api-001", "status": 401 }
+{ "index" :{ ${indexNameDaysAgo["14"]}, "_id": "ec-006"}}
+{ "entrypoint-id": "http-proxy", "@timestamp": "${dateDaysAgo["14"]}T08:06:00.000Z", "request-id": "ec-006", "api-id": "error-counts-api-001", "status": 404 }
+{ "index" :{ ${indexNameDaysAgo["14"]}, "_id": "ec-007"}}
+{ "entrypoint-id": "http-proxy", "@timestamp": "${dateDaysAgo["14"]}T08:07:00.000Z", "request-id": "ec-007", "api-id": "error-counts-api-001", "status": 500 }
+{ "index" :{ ${indexNameDaysAgo["14"]}, "_id": "ec-008"}}
+{ "entrypoint-id": "http-proxy", "@timestamp": "${dateDaysAgo["14"]}T08:08:00.000Z", "request-id": "ec-008", "api-id": "error-counts-api-001", "status": 503 }
+{ "index" :{ ${indexNameDaysAgo["14"]}, "_id": "ec-009:open"}}
+{ "entrypoint-id": "http-get", "@timestamp": "${dateDaysAgo["14"]}T08:09:00.000Z", "request-id": "ec-009", "api-id": "error-counts-api-001", "connection-phase": "open", "status": 500 }
+{ "index" :{ ${indexNameDaysAgo["14"]}, "_id": "ec-009"}}
+{ "entrypoint-id": "http-get", "@timestamp": "${dateDaysAgo["14"]}T08:09:00.000Z", "request-id": "ec-009", "api-id": "error-counts-api-001", "connection-phase": "end", "status": 500, "gateway-response-time-ms": 20 }
+{ "index" :{ ${indexNameDaysAgo["14"]}, "_id": "hb-001"}}
+{ "entrypoint-id": "edge", "@timestamp": "${dateDaysAgo["14"]}T08:01:00.000Z", "request-id": "hb-001", "api-id": "edge-counts-api-001", "client-identifier": "device-a", "status": 200, "additional-metrics": { "keyword_edge_type": "heartbeat" } }
+{ "index" :{ ${indexNameDaysAgo["14"]}, "_id": "hb-002"}}
+{ "entrypoint-id": "edge", "@timestamp": "${dateDaysAgo["14"]}T08:31:00.000Z", "request-id": "hb-002", "api-id": "edge-counts-api-001", "client-identifier": "device-a", "status": 200, "additional-metrics": { "keyword_edge_type": "heartbeat" } }
+{ "index" :{ ${indexNameDaysAgo["14"]}, "_id": "hb-003"}}
+{ "entrypoint-id": "edge", "@timestamp": "${dateDaysAgo["14"]}T08:02:00.000Z", "request-id": "hb-003", "api-id": "edge-counts-api-001", "client-identifier": "device-b", "status": 200, "additional-metrics": { "keyword_edge_type": "heartbeat" } }
+{ "index" :{ ${indexNameDaysAgo["14"]}, "_id": "hb-004"}}
+{ "entrypoint-id": "edge", "@timestamp": "${dateDaysAgo["14"]}T08:03:00.000Z", "request-id": "hb-004", "api-id": "edge-counts-api-001", "client-identifier": "device-a", "status": 200, "additional-metrics": { "keyword_edge_type": "detection", "long_edge_count": 3 } }
+{ "index" :{ ${indexNameDaysAgo["14"]}, "_id": "hb-005"}}
+{ "entrypoint-id": "edge", "@timestamp": "${dateDaysAgo["14"]}T08:04:00.000Z", "request-id": "hb-005", "api-id": "edge-counts-api-001", "client-identifier": "device-c", "status": 200, "additional-metrics": { "keyword_edge_type": "detection", "long_edge_count": 3 } }
+{ "index" :{ ${indexNameDaysAgo["12"]}, "_id": "fv-001"}}
+{ "entrypoint-id": "http-proxy", "@timestamp": "${dateDaysAgo["12"]}T09:00:00.000Z", "request-id": "fv-001", "api-id": "filter-values-prefix-api-001", "env-id": "filter-values-env", "status": 200, "custom": { "card-tier": "golden" } }
+{ "index" :{ ${indexNameDaysAgo["12"]}, "_id": "fv-002"}}
+{ "entrypoint-id": "http-proxy", "@timestamp": "${dateDaysAgo["12"]}T09:01:00.000Z", "request-id": "fv-002", "api-id": "filter-values-prefix-api-001", "env-id": "filter-values-env", "status": 200, "custom": { "card-tier": "gold" } }
+{ "index" :{ ${indexNameDaysAgo["12"]}, "_id": "fv-003"}}
+{ "entrypoint-id": "http-proxy", "@timestamp": "${dateDaysAgo["12"]}T09:02:00.000Z", "request-id": "fv-003", "api-id": "filter-values-prefix-api-001", "env-id": "filter-values-env", "status": 200, "custom": { "card-tier": "Platinum" } }

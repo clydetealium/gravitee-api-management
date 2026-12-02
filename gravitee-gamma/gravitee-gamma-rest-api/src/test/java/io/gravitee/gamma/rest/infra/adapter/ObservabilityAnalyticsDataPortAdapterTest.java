@@ -15,6 +15,7 @@
  */
 package io.gravitee.gamma.rest.infra.adapter;
 
+import static io.gravitee.gamma.rest.core.observability.analytics.use_case.ComputeObservabilityMeasuresUseCase.MAX_SCOPE_BY;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -58,6 +59,7 @@ import io.gravitee.apim.core.analytics_engine.use_case.ComputeMeasuresUseCase;
 import io.gravitee.apim.core.analytics_engine.use_case.ComputeTimeSeriesUseCase;
 import io.gravitee.apim.core.api.model.Api;
 import io.gravitee.apim.core.exception.ValidationDomainException;
+import io.gravitee.apim.core.observability.model.AdditionalMetricField;
 import io.gravitee.apim.core.user.domain_service.UserContextLoader;
 import io.gravitee.apim.core.user.model.UserContext;
 import io.gravitee.apim.infra.domain_service.analytics_engine.definition.AnalyticsDefinitionYAMLQueryService;
@@ -75,6 +77,7 @@ import io.gravitee.gamma.rest.core.observability.analytics.port.service_provider
 import io.gravitee.gamma.rest.core.observability.analytics.use_case.AnalyticsRequestPipeline.PreparedScope;
 import io.gravitee.gamma.rest.core.observability.catalog.model.AdditionalMetricUnit;
 import io.gravitee.gamma.rest.core.observability.exception.InvalidObservabilityQueryException;
+import io.gravitee.gamma.rest.core.observability.filter.exception.UnsupportedObservabilityFilterException;
 import io.gravitee.gamma.rest.core.observability.filter.model.ApiType;
 import io.gravitee.gamma.rest.core.observability.filter.model.FilterCondition;
 import io.gravitee.gamma.rest.core.observability.filter.model.FilterOperator;
@@ -92,6 +95,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.mockito.ArgumentCaptor;
@@ -734,13 +738,17 @@ class ObservabilityAnalyticsDataPortAdapterTest {
         }
 
         @Test
-        void should_refuse_a_malformed_metric_as_unknown() {
+        void should_refuse_a_malformed_metric_naming_the_grammar_rule() {
             var query = measuresQuery(SCOPE, new AnalyticsMetricQuery(null, "additional-metrics.float_ratio", List.of("AVG"), List.of()));
 
             assertThatThrownBy(() -> adapter.computeMeasures(query))
                 .isInstanceOf(InvalidObservabilityQueryException.class)
+                .hasMessage(
+                    "Metric 'additional-metrics.float_ratio' is not a valid field name: " +
+                        AdditionalMetricField.ADDITIONAL_METRIC_NAME_RULE
+                )
                 .extracting("technicalCode")
-                .isEqualTo("observability.query.unknown_metric");
+                .isEqualTo("observability.query.invalid_name");
         }
 
         @Test
@@ -775,7 +783,7 @@ class ObservabilityAnalyticsDataPortAdapterTest {
                 .isInstanceOf(InvalidObservabilityQueryException.class)
                 .hasMessageContaining("additional-metrics.keyword_a..b")
                 .extracting("technicalCode")
-                .isEqualTo("observability.query.unknown_facet");
+                .isEqualTo("observability.query.invalid_name");
             verifyNoInteractions(computeFacetsUseCase);
         }
 
@@ -788,6 +796,147 @@ class ObservabilityAnalyticsDataPortAdapterTest {
                 null,
                 List.of(new AnalyticsFacetMetricQuery("HTTP_REQUESTS", List.of("COUNT"), List.of(), List.of())),
                 ranges,
+                Map.of()
+            );
+        }
+    }
+
+    /** {@code custom.<name>} is a keyword field of the same engine model: accepted by its grammar, never by discovery. */
+    @Nested
+    class CustomMetricNames {
+
+        private static final String FRAUD_TIER = "custom.fraud-tier";
+
+        private static final PreparedScope FRAUD_TIER_SCOPE = new PreparedScope(
+            SCOPE.from(),
+            SCOPE.to(),
+            List.of(
+                new FilterCondition("API", FilterOperator.IN, List.of("api-1")),
+                new FilterCondition(FRAUD_TIER, FilterOperator.IN, List.of("high", "medium"))
+            ),
+            Set.of("api-1")
+        );
+
+        @Test
+        void should_hand_the_engine_a_custom_condition_and_facet_under_their_custom_names() {
+            when(computeFacetsUseCase.executeForApis(any(), any(), any())).thenReturn(
+                new ComputeFacetsUseCase.Output(new FacetsResponse(List.of()))
+            );
+
+            adapter.computeFacets(facetsQuery(FRAUD_TIER_SCOPE, "HTTP_REQUESTS", "COUNT"));
+
+            var captor = ArgumentCaptor.forClass(FacetsRequest.class);
+            verify(computeFacetsUseCase).executeForApis(any(), captor.capture(), any());
+            var fraudTier = FacetName.parse(FRAUD_TIER).orElseThrow();
+            assertThat(fraudTier.name()).isEqualTo(FRAUD_TIER);
+            assertThat(captor.getValue().facets()).containsExactly(fraudTier);
+            assertThat(captor.getValue().filters()).extracting(Filter::name).contains((FilterName) fraudTier);
+        }
+
+        @ParameterizedTest
+        @CsvSource(
+            {
+                "HTTP_REQUESTS, COUNT",
+                "HTTP_ERRORS, COUNT",
+                "HTTP_ERROR_RATE, PERCENTAGE",
+                "HTTP_GATEWAY_RESPONSE_TIME, AVG",
+                "HTTP_ENDPOINT_RESPONSE_TIME, MAX",
+                "HTTP_GATEWAY_LATENCY, MIN",
+                "HTTP_REQUEST_CONTENT_LENGTH, AVG",
+                "HTTP_RESPONSE_CONTENT_LENGTH, MAX",
+            }
+        )
+        void should_validate_a_metric_grouped_by_a_custom_field(String metric, String measure) {
+            assertThatCode(() -> adapter.validate(facetsQuery(FRAUD_TIER_SCOPE, metric, measure))).doesNotThrowAnyException();
+        }
+
+        /** A path that skips the condition echoes it under its custom name, as the engine hands it back. */
+        @Test
+        void should_echo_a_custom_condition_the_engine_skipped_under_its_custom_name() {
+            var fraudTier = (FilterName) FilterName.parse(FRAUD_TIER).orElseThrow();
+            when(computeMeasuresUseCase.executeForApis(any(), any(), any())).thenReturn(
+                new ComputeMeasuresUseCase.Output(
+                    new MeasuresResponse(List.of(new MetricMeasuresResponse(MetricSpec.Name.MESSAGES, null, List.of(), List.of(fraudTier))))
+                )
+            );
+
+            var response = adapter.computeMeasures(
+                measuresQuery(FRAUD_TIER_SCOPE, new AnalyticsMetricQuery(null, "MESSAGES", List.of("COUNT"), List.of()))
+            );
+
+            assertThat(response.at("/metrics/0/ignoredFilters").toString()).isEqualTo("[\"custom.fraud-tier\"]");
+        }
+
+        @Test
+        void should_refuse_a_custom_field_as_a_metric_without_querying_the_engine() {
+            var query = measuresQuery(SCOPE, new AnalyticsMetricQuery(null, FRAUD_TIER, List.of("COUNT"), List.of()));
+
+            assertThatThrownBy(() -> adapter.computeMeasures(query))
+                .isInstanceOf(InvalidObservabilityQueryException.class)
+                .hasMessage("'" + FRAUD_TIER + "' is not a metric: it holds KEYWORD values, not numbers")
+                .extracting("technicalCode")
+                .isEqualTo("observability.query.not_a_metric");
+            verifyNoInteractions(computeMeasuresUseCase);
+        }
+
+        @Test
+        void should_refuse_a_custom_facet_outside_the_grammar_naming_it() {
+            var query = new FacetsQuery(
+                ORG,
+                ENV,
+                SCOPE,
+                List.of("custom.a..b"),
+                null,
+                List.of(new AnalyticsFacetMetricQuery("HTTP_REQUESTS", List.of("COUNT"), List.of(), List.of())),
+                List.of(),
+                Map.of()
+            );
+
+            assertThatThrownBy(() -> adapter.computeFacets(query))
+                .isInstanceOf(InvalidObservabilityQueryException.class)
+                .hasMessage("Facet 'custom.a..b' is not a valid field name: " + AdditionalMetricField.CUSTOM_NAME_RULE)
+                .extracting("technicalCode")
+                .isEqualTo("observability.query.invalid_name");
+            verifyNoInteractions(computeFacetsUseCase);
+        }
+
+        /** The use cases validate filters first; a caller that skips it still gets the validator's answer. */
+        @Test
+        void should_refuse_a_custom_filter_outside_the_grammar_naming_it() {
+            var scope = new PreparedScope(
+                SCOPE.from(),
+                SCOPE.to(),
+                List.of(new FilterCondition("custom.a..b", FilterOperator.EQ, List.of("x"))),
+                SCOPE.apiIds()
+            );
+            var query = new FacetsQuery(
+                ORG,
+                ENV,
+                scope,
+                List.of("HTTP_STATUS"),
+                null,
+                List.of(new AnalyticsFacetMetricQuery("HTTP_REQUESTS", List.of("COUNT"), List.of(), List.of())),
+                List.of(),
+                Map.of()
+            );
+
+            assertThatThrownBy(() -> adapter.computeFacets(query))
+                .isInstanceOf(UnsupportedObservabilityFilterException.class)
+                .hasMessage("Filter 'custom.a..b' is not a valid field name: " + AdditionalMetricField.CUSTOM_NAME_RULE)
+                .extracting("technicalCode")
+                .isEqualTo("observability.filter.invalid_name");
+            verifyNoInteractions(computeFacetsUseCase);
+        }
+
+        private static FacetsQuery facetsQuery(PreparedScope scope, String metric, String measure) {
+            return new FacetsQuery(
+                ORG,
+                ENV,
+                scope,
+                List.of(FRAUD_TIER),
+                null,
+                List.of(new AnalyticsFacetMetricQuery(metric, List.of(measure), List.of(), List.of())),
+                List.of(),
                 Map.of()
             );
         }
@@ -1083,7 +1232,7 @@ class ObservabilityAnalyticsDataPortAdapterTest {
                 .containsExactly("COUNT", "TOKENS");
         }
 
-        /** A COUNT is a number of requests: an entry reading it alone is served COUNT, without the cost's currency. */
+        /** A COUNT is a number of documents: an entry reading it alone is served COUNT, without the cost's currency. */
         @Test
         void should_serve_an_identified_entry_reading_count_only_as_a_count_and_one_reading_sum_in_the_metric_unit() {
             when(computeMeasuresUseCase.executeForApis(any(), any(), any())).thenReturn(
@@ -1337,6 +1486,54 @@ class ObservabilityAnalyticsDataPortAdapterTest {
             assertThatThrownBy(() -> adapter.validate(query))
                 .isInstanceOf(ValidationDomainException.class)
                 .hasMessageContaining("at least one facet");
+        }
+
+        @Test
+        void should_accept_as_scope_the_names_a_facets_request_groups_by() {
+            adapter.validateFacetNames(List.of("USER", "CONSUMER_IP", "additional-metrics.keyword_fraud-check_tier", "custom.tier"));
+
+            verifyNoInteractions(computeMeasuresUseCase, computeFacetsUseCase);
+        }
+
+        @Test
+        void should_group_a_facets_request_by_as_many_fields_as_measures_accept_in_scope_by() {
+            var facets = List.of("API", "PLAN", "HTTP_STATUS", "APPLICATION");
+
+            adapter.validate(facetsQueryOnEmptyScope(facets.subList(0, MAX_SCOPE_BY)));
+            assertThatThrownBy(() -> adapter.validate(facetsQueryOnEmptyScope(facets.subList(0, MAX_SCOPE_BY + 1))))
+                .isInstanceOf(ValidationDomainException.class)
+                .hasMessage("Cannot query for more than " + MAX_SCOPE_BY + " facets, got " + (MAX_SCOPE_BY + 1));
+        }
+
+        private FacetsQuery facetsQueryOnEmptyScope(List<String> facets) {
+            return new FacetsQuery(
+                ORG,
+                ENV,
+                emptyScope,
+                facets,
+                null,
+                List.of(new AnalyticsFacetMetricQuery("HTTP_REQUESTS", List.of("COUNT"), List.of(), List.of())),
+                List.of(),
+                Map.of()
+            );
+        }
+
+        @Test
+        void should_refuse_as_scope_an_unknown_facet_naming_it() {
+            assertThatThrownBy(() -> adapter.validateFacetNames(List.of("USER", "HTTP_NOPE")))
+                .isInstanceOf(InvalidObservabilityQueryException.class)
+                .hasMessageContaining("HTTP_NOPE")
+                .extracting("technicalCode")
+                .isEqualTo("observability.query.unknown_facet");
+        }
+
+        @Test
+        void should_refuse_as_scope_a_custom_facet_outside_the_grammar_naming_it() {
+            assertThatThrownBy(() -> adapter.validateFacetNames(List.of("custom.a..b")))
+                .isInstanceOf(InvalidObservabilityQueryException.class)
+                .hasMessage("Facet 'custom.a..b' is not a valid field name: " + AdditionalMetricField.CUSTOM_NAME_RULE)
+                .extracting("technicalCode")
+                .isEqualTo("observability.query.invalid_name");
         }
 
         @Test

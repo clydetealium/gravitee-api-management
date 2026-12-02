@@ -17,12 +17,15 @@ package io.gravitee.gamma.rest.core.observability.filter.use_case;
 
 import static io.gravitee.gamma.rest.core.observability.analytics.model.MetricDefinitionFixtures.aMetric;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 
 import io.gravitee.gamma.rest.core.observability.catalog.inmemory.MetricDefinitionFixture;
+import io.gravitee.gamma.rest.core.observability.catalog.model.AdditionalMetricField;
 import io.gravitee.gamma.rest.core.observability.catalog.model.AdditionalMetricValueType;
 import io.gravitee.gamma.rest.core.observability.catalog.model.CatalogFlags;
 import io.gravitee.gamma.rest.core.observability.catalog.model.CatalogOrigin;
 import io.gravitee.gamma.rest.core.observability.catalog.model.DiscoveredAdditionalMetric;
+import io.gravitee.gamma.rest.core.observability.filter.domain_service.EndUserDisplayDomainService;
 import io.gravitee.gamma.rest.core.observability.filter.model.ApiType;
 import io.gravitee.gamma.rest.core.observability.filter.model.ExtensibleFilters;
 import io.gravitee.gamma.rest.core.observability.filter.model.FilterOperator;
@@ -49,6 +52,8 @@ class GetObservabilityFilterDefinitionsUseCaseTest {
     private static final String ENVIRONMENT = MetricDefinitionFixture.ENVIRONMENT;
     private static final Set<ApiType> HTTP_FAMILY = Set.of(ApiType.HTTP_PROXY, ApiType.LLM, ApiType.MESSAGE, ApiType.MCP, ApiType.A2A);
     private static final Set<ApiType> AI_KINDS = Set.of(ApiType.LLM, ApiType.MCP, ApiType.A2A);
+    /** Every built-in but USER, which the organizations of these tests do not display. */
+    private static final int SERVED_BUILT_INS = StaticFilters.values().length - 1 + ExtensibleFilters.values().length;
 
     private final MetricDefinitionFixture metricDefinitions = new MetricDefinitionFixture();
 
@@ -60,18 +65,18 @@ class GetObservabilityFilterDefinitionsUseCaseTest {
         metricDefinitions.ports,
         metricDefinitions.ports,
         metricDefinitions.ports,
-        metricDefinitions.catalog
+        metricDefinitions.catalog,
+        new EndUserDisplayDomainService(organizationId -> false)
     );
 
     @Test
     void should_return_the_full_catalog_when_both_axes_are_empty() {
         var output = useCase.execute(new GetObservabilityFilterDefinitionsUseCase.Input(ORGANIZATION, ENVIRONMENT, Set.of(), Set.of()));
 
-        assertThat(output.filters()).hasSize(StaticFilters.values().length + ExtensibleFilters.values().length);
+        assertThat(output.filters()).hasSize(SERVED_BUILT_INS);
         assertThat(output.filters())
             .extracting(FilterSpec::name)
-            .contains("API", "API_TYPE", "HTTP_GATEWAY_RESPONSE_TIME", "MCP_PROXY_METHOD", "URI", "HTTP_PATH")
-            .doesNotContain("HTTP_PATH_MAPPING");
+            .contains("API", "API_TYPE", "HTTP_GATEWAY_RESPONSE_TIME", "MCP_PROXY_METHOD", "URI", "HTTP_PATH", "HTTP_PATH_MAPPING");
     }
 
     @Test
@@ -145,6 +150,41 @@ class GetObservabilityFilterDefinitionsUseCaseTest {
     }
 
     @Nested
+    class EndUser {
+
+        @Test
+        void should_leave_out_the_end_user_while_the_organization_does_not_display_it() {
+            var output = useCase.execute(
+                new GetObservabilityFilterDefinitionsUseCase.Input(ORGANIZATION, ENVIRONMENT, Set.of(Signal.LOGS), Set.of(ApiType.LLM))
+            );
+
+            assertThat(output.filters()).extracting(FilterSpec::name).doesNotContain("USER");
+        }
+
+        @Test
+        void should_serve_the_end_user_for_logs_and_analytics_once_the_organization_displays_it() {
+            var displaying = new GetObservabilityFilterDefinitionsUseCase(
+                new SpiFilterRegistry(),
+                metricDefinitions.repository,
+                metricDefinitions.ports,
+                metricDefinitions.ports,
+                metricDefinitions.ports,
+                metricDefinitions.ports,
+                metricDefinitions.catalog,
+                new EndUserDisplayDomainService(ORGANIZATION::equals)
+            );
+
+            for (var signal : List.of(Signal.LOGS, Signal.ANALYTICS)) {
+                var output = displaying.execute(
+                    new GetObservabilityFilterDefinitionsUseCase.Input(ORGANIZATION, ENVIRONMENT, Set.of(signal), Set.of(ApiType.LLM))
+                );
+
+                assertThat(output.filters()).as("filters of %s", signal).extracting(FilterSpec::name).contains("USER");
+            }
+        }
+    }
+
+    @Nested
     class DeclaredEntries {
 
         @Test
@@ -157,9 +197,7 @@ class GetObservabilityFilterDefinitionsUseCaseTest {
                 .execute(new GetObservabilityFilterDefinitionsUseCase.Input(ORGANIZATION, ENVIRONMENT, Set.of(), Set.of()))
                 .filters();
 
-            assertThat(filters.subList(0, StaticFilters.values().length + ExtensibleFilters.values().length)).allSatisfy(spec ->
-                assertThat(spec.catalog()).isNull()
-            );
+            assertThat(filters.subList(0, SERVED_BUILT_INS)).allSatisfy(spec -> assertThat(spec.catalog()).isNull());
             assertThat(declared(filters, "additional-metrics.double_checkout_basket-value")).satisfies(spec -> {
                 assertThat(spec.label()).isEqualTo("Basket value");
                 assertThat(spec.type()).isEqualTo(FilterType.NUMBER);
@@ -547,7 +585,8 @@ class GetObservabilityFilterDefinitionsUseCaseTest {
                 metricDefinitions.ports,
                 metricDefinitions.ports,
                 metricDefinitions.ports,
-                metricDefinitions.catalog
+                metricDefinitions.catalog,
+                new EndUserDisplayDomainService(organizationId -> false)
             );
             metricDefinitions.ports.givenBuiltIn("long_llm-proxy_tokens-sent", "TOKENS_SENT", "LLM_PROMPT_TOKEN_SENT");
             metricDefinitions.ports.givenBuiltInMetric(aMetric("LLM_PROMPT_TOKEN_SENT", "TOKENS", List.of(ApiType.LLM)));
@@ -710,17 +749,65 @@ class GetObservabilityFilterDefinitionsUseCaseTest {
         }
 
         @Test
-        void should_leave_out_detail_only_and_reserved_keys() {
+        void should_leave_out_detail_only_keys() {
             metricDefinitions.ports.givenDiscovered(
                 List.of(
                     discovered("json_fraud-signals", AdditionalMetricValueType.JSON),
-                    discovered("string_note", AdditionalMetricValueType.STRING),
-                    discovered("double_custom_basket-value", AdditionalMetricValueType.DOUBLE)
+                    discovered("string_note", AdditionalMetricValueType.STRING)
                 ),
                 false
             );
 
             assertThat(dynamic(all())).isEmpty();
+        }
+
+        @Test
+        void should_list_custom_keys_of_both_forms_in_the_custom_namespace_tied_to_no_kind() {
+            metricDefinitions.ports.givenDiscovered(
+                List.of(
+                    discovered("double_custom_basket-value", AdditionalMetricValueType.DOUBLE),
+                    new DiscoveredAdditionalMetric(AdditionalMetricField.Root.CUSTOM, "fraud-tier", AdditionalMetricValueType.KEYWORD, SEEN)
+                ),
+                false
+            );
+
+            assertThat(dynamic(all()))
+                .extracting(
+                    FilterSpec::name,
+                    FilterSpec::label,
+                    FilterSpec::type,
+                    FilterSpec::operators,
+                    FilterSpec::apiTypes,
+                    spec -> spec.catalog().rawKey(),
+                    spec -> spec.catalog().namespace(),
+                    spec -> spec.catalog().origin(),
+                    spec -> spec.catalog().lastSeen()
+                )
+                .containsExactly(
+                    tuple(
+                        "additional-metrics.double_custom_basket-value",
+                        "Custom basket value",
+                        FilterType.NUMBER,
+                        List.of(FilterOperator.EQ, FilterOperator.GTE, FilterOperator.LTE),
+                        Set.of(),
+                        "double_custom_basket-value",
+                        "custom",
+                        CatalogOrigin.DISCOVERED,
+                        SEEN
+                    ),
+                    tuple(
+                        "custom.fraud-tier",
+                        "Fraud tier",
+                        FilterType.KEYWORD,
+                        List.of(FilterOperator.EQ, FilterOperator.IN),
+                        Set.of(),
+                        "custom.fraud-tier",
+                        "custom",
+                        CatalogOrigin.DISCOVERED,
+                        SEEN
+                    )
+                );
+            assertThat(dynamicNames(Set.of(ApiType.NATIVE))).contains("custom.fraud-tier");
         }
 
         @Test
@@ -761,8 +848,8 @@ class GetObservabilityFilterDefinitionsUseCaseTest {
             assertThat(spec(output.filters(), "MCP_PROXY_TOOL").catalog().lastSeen()).isEqualTo(SEEN.minusSeconds(600));
             assertThat(output.truncated()).isTrue();
             assertThat(metricDefinitions.ports.lastUncountedKeys()).containsExactlyInAnyOrder(
-                "keyword_fraud_verdict",
-                "keyword_mcp-proxy_tools/call"
+                "additional-metrics.keyword_fraud_verdict",
+                "additional-metrics.keyword_mcp-proxy_tools/call"
             );
         }
 
@@ -774,6 +861,34 @@ class GetObservabilityFilterDefinitionsUseCaseTest {
             assertThat(dynamic(all())).isEmpty();
         }
 
+        /** exposed=false only keeps the key out of the pickers; queries on it are pinned by the resource tests. */
+        @Test
+        void should_list_a_custom_record_as_declared_when_exposed_and_nowhere_when_not() {
+            metricDefinitions.givenDeclared(ENVIRONMENT, "custom.fraud-tier", "Fraud level", null, true);
+            metricDefinitions.givenDeclared(ENVIRONMENT, "custom.customer-email", "Customer email", null, false);
+            metricDefinitions.ports.givenDiscovered(
+                List.of(
+                    new DiscoveredAdditionalMetric(
+                        AdditionalMetricField.Root.CUSTOM,
+                        "fraud-tier",
+                        AdditionalMetricValueType.KEYWORD,
+                        SEEN
+                    ),
+                    new DiscoveredAdditionalMetric(
+                        AdditionalMetricField.Root.CUSTOM,
+                        "customer-email",
+                        AdditionalMetricValueType.KEYWORD,
+                        SEEN
+                    )
+                ),
+                false
+            );
+
+            assertThat(dynamic(all()))
+                .extracting(FilterSpec::name, FilterSpec::label, spec -> spec.catalog().origin(), spec -> spec.catalog().rawKey())
+                .containsExactly(tuple("custom.fraud-tier", "Fraud level", CatalogOrigin.DECLARED, "custom.fraud-tier"));
+        }
+
         @Test
         void should_serve_the_static_catalog_flagged_truncated_to_a_reader_whose_discovery_is_unavailable() {
             metricDefinitions.ports.givenBuiltIn("keyword_mcp-proxy_tools/call", "MCP_PROXY_TOOL").givenDiscovered(List.of(), true);
@@ -781,7 +896,7 @@ class GetObservabilityFilterDefinitionsUseCaseTest {
             var output = useCase.execute(new GetObservabilityFilterDefinitionsUseCase.Input(ORGANIZATION, ENVIRONMENT, Set.of(), Set.of()));
 
             assertThat(dynamic(output.filters())).isEmpty();
-            assertThat(output.filters()).hasSize(StaticFilters.values().length + ExtensibleFilters.values().length);
+            assertThat(output.filters()).hasSize(SERVED_BUILT_INS);
             assertThat(spec(output.filters(), "MCP_PROXY_TOOL").catalog()).isEqualTo(
                 new CatalogFlags(
                     CatalogOrigin.BUILT_IN,

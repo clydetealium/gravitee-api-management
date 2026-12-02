@@ -1992,6 +1992,32 @@
                 </dependency>
                 <dependency>
                     <groupId>com.graviteesource.resource</groupId>
+                    <artifactId>gravitee-resource-ai-model-decision-remote</artifactId>
+                    <version>${gravitee-resource-ai-model-decision-remote.version}</version>
+                    <type>zip</type>
+                    <scope>runtime</scope>
+                    <exclusions>
+                        <exclusion>
+                            <groupId>*</groupId>
+                            <artifactId>*</artifactId>
+                        </exclusion>
+                    </exclusions>
+                </dependency>
+                <dependency>
+                    <groupId>com.graviteesource.resource</groupId>
+                    <artifactId>gravitee-resource-ai-model-token-classification-remote</artifactId>
+                    <version>${gravitee-resource-ai-model-token-classification-remote.version}</version>
+                    <type>zip</type>
+                    <scope>runtime</scope>
+                    <exclusions>
+                        <exclusion>
+                            <groupId>*</groupId>
+                            <artifactId>*</artifactId>
+                        </exclusion>
+                    </exclusions>
+                </dependency>
+                <dependency>
+                    <groupId>com.graviteesource.resource</groupId>
                     <artifactId>gravitee-resource-schema-registry-confluent</artifactId>
                     <version>${gravitee-resource-schema-registry-confluent.version}</version>
                     <type>zip</type>
@@ -2410,8 +2436,60 @@
                 </dependency>
                 <dependency>
                     <groupId>com.graviteesource.policy</groupId>
-                    <artifactId>gravitee-policy-guardrail-rule</artifactId>
-                    <version>${gravitee-policy-guardrail-rule.version}</version>
+                    <artifactId>gravitee-policy-guardrail-llm-rule</artifactId>
+                    <version>${gravitee-policy-guardrail.version}</version>
+                    <type>zip</type>
+                    <scope>runtime</scope>
+                    <exclusions>
+                        <exclusion>
+                            <groupId>*</groupId>
+                            <artifactId>*</artifactId>
+                        </exclusion>
+                    </exclusions>
+                </dependency>
+                <dependency>
+                    <groupId>com.graviteesource.policy</groupId>
+                    <artifactId>gravitee-policy-guardrail-llm-decision-binary</artifactId>
+                    <version>${gravitee-policy-guardrail.version}</version>
+                    <type>zip</type>
+                    <scope>runtime</scope>
+                    <exclusions>
+                        <exclusion>
+                            <groupId>*</groupId>
+                            <artifactId>*</artifactId>
+                        </exclusion>
+                    </exclusions>
+                </dependency>
+                <dependency>
+                    <groupId>com.graviteesource.policy</groupId>
+                    <artifactId>gravitee-policy-guardrail-llm-decision-scoring</artifactId>
+                    <version>${gravitee-policy-guardrail.version}</version>
+                    <type>zip</type>
+                    <scope>runtime</scope>
+                    <exclusions>
+                        <exclusion>
+                            <groupId>*</groupId>
+                            <artifactId>*</artifactId>
+                        </exclusion>
+                    </exclusions>
+                </dependency>
+                <dependency>
+                    <groupId>com.graviteesource.policy</groupId>
+                    <artifactId>gravitee-policy-guardrail-llm-http-evaluator</artifactId>
+                    <version>${gravitee-policy-guardrail.version}</version>
+                    <type>zip</type>
+                    <scope>runtime</scope>
+                    <exclusions>
+                        <exclusion>
+                            <groupId>*</groupId>
+                            <artifactId>*</artifactId>
+                        </exclusion>
+                    </exclusions>
+                </dependency>
+                <dependency>
+                    <groupId>com.graviteesource.policy</groupId>
+                    <artifactId>gravitee-policy-guardrail-llm-pii-redaction</artifactId>
+                    <version>${gravitee-policy-guardrail.version}</version>
                     <type>zip</type>
                     <scope>runtime</scope>
                     <exclusions>
@@ -2438,6 +2516,19 @@
                     <groupId>com.graviteesource.policy</groupId>
                     <artifactId>gravitee-policy-authz-pep</artifactId>
                     <version>${gravitee-policy-authz-pep.version}</version>
+                    <type>zip</type>
+                    <scope>runtime</scope>
+                    <exclusions>
+                        <exclusion>
+                            <groupId>*</groupId>
+                            <artifactId>*</artifactId>
+                        </exclusion>
+                    </exclusions>
+                </dependency>
+                <dependency>
+                    <groupId>com.graviteesource.policy</groupId>
+                    <artifactId>gravitee-policy-authz-list-filter</artifactId>
+                    <version>${gravitee-policy-authz-list-filter.version}</version>
                     <type>zip</type>
                     <scope>runtime</scope>
                     <exclusions>
@@ -2555,8 +2646,8 @@
                 </dependency>
                 <dependency>
                     <groupId>com.graviteesource.reactor</groupId>
-                    <artifactId>gravitee-reactor-guardian</artifactId>
-                    <version>${gravitee-reactor-guardian.version}</version>
+                    <artifactId>gravitee-reactor-guardrail</artifactId>
+                    <version>${gravitee-reactor-guardrail.version}</version>
                     <type>zip</type>
                     <scope>runtime</scope>
                     <exclusions>

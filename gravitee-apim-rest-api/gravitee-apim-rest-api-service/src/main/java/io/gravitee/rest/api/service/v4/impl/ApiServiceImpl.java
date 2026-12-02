@@ -65,7 +65,6 @@ import io.gravitee.rest.api.model.PrimaryOwnerEntity;
 import io.gravitee.rest.api.model.SubscriptionEntity;
 import io.gravitee.rest.api.model.WorkflowReferenceType;
 import io.gravitee.rest.api.model.alert.AlertReferenceType;
-import io.gravitee.rest.api.model.alert.AlertTriggerEntity;
 import io.gravitee.rest.api.model.common.Pageable;
 import io.gravitee.rest.api.model.common.Sortable;
 import io.gravitee.rest.api.model.context.OriginContext;
@@ -367,6 +366,12 @@ public class ApiServiceImpl extends AbstractService implements ApiService {
 
         ApiEntity createdApiEntity = apiMapper.toEntity(executionContext, createdApi, primaryOwner, true, true, true);
         GenericApiEntity apiWithMetadata = apiMetadataService.fetchMetadataForApi(executionContext, createdApiEntity);
+
+        try {
+            alertService.createDefaults(executionContext, AlertReferenceType.API, createdApi.getId());
+        } catch (RuntimeException e) {
+            log.warn("Unable to create default alerts for API {}", createdApi.getId(), e);
+        }
 
         searchEngineService.index(executionContext, apiWithMetadata, false);
         return createdApiEntity;
@@ -692,6 +697,11 @@ public class ApiServiceImpl extends AbstractService implements ApiService {
             // Delete flows
             flowCrudService.saveApiFlows(apiId, null);
 
+            // A ConfigMap feeds the gateways of an API synced from Kubernetes (GKO-195), unless its latest event published it
+            // through the repository. Read before the events are deleted.
+            boolean unpublishFromGateways =
+                !Origin.KUBERNETES.name().equalsIgnoreCase(api.getSyncFrom()) || eventService.isApiPublishedToGateways(apiId);
+
             // Delete events
             eventService.deleteApiEvents(apiId);
 
@@ -703,7 +713,7 @@ public class ApiServiceImpl extends AbstractService implements ApiService {
                 properties.put(Event.EventProperties.USER.getValue(), getAuthenticatedUser().getUsername());
             }
 
-            if (!Origin.KUBERNETES.name().equalsIgnoreCase(api.getSyncFrom())) {
+            if (unpublishFromGateways) {
                 eventService.createApiEvent(
                     executionContext,
                     singleton(executionContext.getEnvironmentId()),
@@ -742,8 +752,7 @@ public class ApiServiceImpl extends AbstractService implements ApiService {
             );
 
             // Delete alerts
-            final List<AlertTriggerEntity> alerts = alertService.findByReference(AlertReferenceType.API, apiId);
-            alerts.forEach(alert -> alertService.delete(alert.getId(), alert.getReferenceId()));
+            alertService.deleteAll(AlertReferenceType.API, apiId);
             // delete all reference on api quality rule
             apiQualityRuleRepository.deleteByApi(apiId);
             // Audit

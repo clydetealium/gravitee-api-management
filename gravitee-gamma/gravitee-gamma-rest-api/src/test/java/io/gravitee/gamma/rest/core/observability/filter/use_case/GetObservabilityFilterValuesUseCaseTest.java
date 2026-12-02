@@ -16,9 +16,12 @@
 package io.gravitee.gamma.rest.core.observability.filter.use_case;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 
+import io.gravitee.apim.core.observability.model.AdditionalMetricField;
+import io.gravitee.gamma.rest.core.observability.filter.domain_service.EndUserDisplayDomainService;
 import io.gravitee.gamma.rest.core.observability.filter.exception.ObservabilityFilterNotFoundException;
 import io.gravitee.gamma.rest.core.observability.filter.exception.UnsupportedObservabilityFilterException;
 import io.gravitee.gamma.rest.core.observability.filter.inmemory.InMemoryObservabilityFilterDataPort;
@@ -35,12 +38,20 @@ import java.util.Set;
 import org.junit.jupiter.api.DisplayNameGeneration;
 import org.junit.jupiter.api.DisplayNameGenerator;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 @DisplayNameGeneration(DisplayNameGenerator.ReplaceUnderscores.class)
 class GetObservabilityFilterValuesUseCaseTest {
 
     private final InMemoryObservabilityFilterDataPort dataPort = new InMemoryObservabilityFilterDataPort();
-    private final GetObservabilityFilterValuesUseCase useCase = new GetObservabilityFilterValuesUseCase(new SpiFilterRegistry(), dataPort);
+    private static final String DISPLAYING_ORG = "org-displaying-end-users";
+
+    private final GetObservabilityFilterValuesUseCase useCase = new GetObservabilityFilterValuesUseCase(
+        new SpiFilterRegistry(),
+        dataPort,
+        new EndUserDisplayDomainService(DISPLAYING_ORG::equals)
+    );
 
     @Test
     void should_return_enum_values_with_labels_for_an_enum_filter() {
@@ -138,17 +149,24 @@ class GetObservabilityFilterValuesUseCaseTest {
         assertThat(secondPage.values().totalElements()).isEqualTo(3L);
     }
 
-    @Test
-    void should_narrow_the_no_entrypoint_value_the_way_the_store_narrows_stored_ids() {
-        // The store matches a KEYWORD value exactly, case-insensitively; offering the synthetic value on a
-        // partial query would make it the only answer to any prefix of its label.
+    @ParameterizedTest
+    @ValueSource(strings = { "(NONE)", "(no", "no", "No entry" })
+    void should_offer_the_no_entrypoint_value_to_the_start_of_its_value_or_label_whatever_its_case(String typed) {
         dataPort.givenKeywordValues("ENTRYPOINT", List.of(new FilterValue("http-proxy", null)));
 
-        var exact = useCase.execute(new GetObservabilityFilterValuesUseCase.Input("ENTRYPOINT", "(NONE)", null, null, null, null));
-        var partial = useCase.execute(new GetObservabilityFilterValuesUseCase.Input("ENTRYPOINT", "refused", null, null, null, null));
+        var output = useCase.execute(new GetObservabilityFilterValuesUseCase.Input("ENTRYPOINT", typed, null, null, null, null));
 
-        assertThat(exact.values().data()).extracting(FilterValue::value).containsExactly("(none)");
-        assertThat(partial.values().data()).extracting(FilterValue::value).doesNotContain("(none)");
+        assertThat(output.values().data()).extracting(FilterValue::value).containsExactly("(none)");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "none", "entrypoint", "refused" })
+    void should_not_offer_the_no_entrypoint_value_to_a_word_inside_its_value_or_label(String typed) {
+        dataPort.givenKeywordValues("ENTRYPOINT", List.of(new FilterValue("http-proxy", null)));
+
+        var output = useCase.execute(new GetObservabilityFilterValuesUseCase.Input("ENTRYPOINT", typed, null, null, null, null));
+
+        assertThat(output.values().data()).extracting(FilterValue::value).doesNotContain("(none)");
     }
 
     @Test
@@ -259,7 +277,7 @@ class GetObservabilityFilterValuesUseCaseTest {
         dataPort.givenKeywordValues("APPLICATION", List.of(new FilterValue("app-1", "Mobile")));
 
         useCase.execute(
-            new GetObservabilityFilterValuesUseCase.Input("APPLICATION", null, null, null, null, null, Set.of(), "workspace-1")
+            new GetObservabilityFilterValuesUseCase.Input("APPLICATION", null, null, null, null, null, Set.of(), "workspace-1", null)
         );
 
         assertThat(dataPort.lastCall()).hasValueSatisfying(call -> assertThat(call.apiProduct()).isEqualTo("workspace-1"));
@@ -274,6 +292,42 @@ class GetObservabilityFilterValuesUseCaseTest {
 
         assertThat(output.values().data()).extracting(FilterValue::value).containsExactly("search", "fetch");
         assertThat(dataPort.lastCall()).hasValueSatisfying(call -> assertThat(call.filterName()).isEqualTo(name));
+    }
+
+    @Test
+    void should_list_the_values_of_a_custom_field_no_catalog_lists() {
+        var name = "custom.fraud-tier";
+        dataPort.givenKeywordValues(name, List.of(new FilterValue("gold", null), new FilterValue("silver", null)));
+
+        var output = useCase.execute(new GetObservabilityFilterValuesUseCase.Input(name, null, null, null, null, null));
+
+        assertThat(output.values().data()).extracting(FilterValue::value).containsExactly("gold", "silver");
+        assertThat(dataPort.lastCall()).hasValueSatisfying(call -> assertThat(call.filterName()).isEqualTo(name));
+    }
+
+    @Test
+    void should_list_no_value_for_a_custom_key_no_document_carries_yet() {
+        var output = useCase.execute(new GetObservabilityFilterValuesUseCase.Input("custom.never-written", null, null, null, null, null));
+
+        assertThat(output.values().data()).isEmpty();
+    }
+
+    @Test
+    void should_refuse_a_custom_name_outside_the_grammar_naming_the_rule() {
+        assertThatThrownBy(() ->
+            useCase.execute(new GetObservabilityFilterValuesUseCase.Input("custom.a..b", null, null, null, null, null))
+        )
+            .isInstanceOf(UnsupportedObservabilityFilterException.class)
+            .hasMessage("Filter 'custom.a..b' is not a valid field name: " + AdditionalMetricField.CUSTOM_NAME_RULE)
+            .extracting("technicalCode")
+            .isEqualTo("observability.filter.invalid_name");
+    }
+
+    @Test
+    void should_not_find_a_name_under_no_dynamic_root() {
+        assertThatThrownBy(() ->
+            useCase.execute(new GetObservabilityFilterValuesUseCase.Input("UNKNOWN", null, null, null, null, null))
+        ).isInstanceOf(ObservabilityFilterNotFoundException.class);
     }
 
     @Test
@@ -301,10 +355,14 @@ class GetObservabilityFilterValuesUseCaseTest {
     }
 
     @Test
-    void should_not_find_a_malformed_additional_metric_name() {
+    void should_refuse_a_malformed_additional_metric_name_naming_the_rule() {
         assertThatThrownBy(() ->
             useCase.execute(new GetObservabilityFilterValuesUseCase.Input("additional-metrics.unknown_count", null, null, null, null, null))
-        ).isInstanceOf(ObservabilityFilterNotFoundException.class);
+        )
+            .isInstanceOf(UnsupportedObservabilityFilterException.class)
+            .hasMessageContaining(AdditionalMetricField.ADDITIONAL_METRIC_NAME_RULE)
+            .extracting("technicalCode")
+            .isEqualTo("observability.filter.invalid_name");
     }
 
     @Test
@@ -330,11 +388,28 @@ class GetObservabilityFilterValuesUseCaseTest {
                     }
                 )
             ),
-            dataPort
+            dataPort,
+            new EndUserDisplayDomainService(DISPLAYING_ORG::equals)
         );
 
         assertThatThrownBy(() ->
             withContributor.execute(new GetObservabilityFilterValuesUseCase.Input("TENANT_FLAG", null, null, null, null, null))
         ).isInstanceOf(UnsupportedObservabilityFilterException.class);
+    }
+
+    @Test
+    void should_refuse_listing_end_users_while_the_organization_does_not_display_them() {
+        var input = new GetObservabilityFilterValuesUseCase.Input("USER", null, null, null, null, null, Set.of(), null, "another-org");
+
+        assertThatThrownBy(() -> useCase.execute(input))
+            .isInstanceOf(UnsupportedObservabilityFilterException.class)
+            .hasMessageContaining("logging.user.displayed");
+    }
+
+    @Test
+    void should_list_end_users_when_the_organization_displays_them() {
+        var input = new GetObservabilityFilterValuesUseCase.Input("USER", null, null, null, null, null, Set.of(), null, DISPLAYING_ORG);
+
+        assertThatCode(() -> useCase.execute(input)).doesNotThrowAnyException();
     }
 }

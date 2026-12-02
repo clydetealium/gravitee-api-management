@@ -21,13 +21,18 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import fixtures.core.model.SharedPolicyGroupFixtures;
+import inmemory.CredentialCrudServiceInMemory;
 import inmemory.SharedPolicyGroupCrudServiceInMemory;
 import io.gravitee.apim.core.audit.model.AuditActor;
 import io.gravitee.apim.core.audit.model.AuditInfo;
+import io.gravitee.apim.core.permission.domain_service.PermissionDomainService;
 import io.gravitee.apim.core.plugin.model.FlowPhase;
 import io.gravitee.apim.core.policy.domain_service.PolicyValidationDomainService;
+import io.gravitee.apim.core.secret.domain_service.SecretReferencePermissionDomainService;
 import io.gravitee.apim.core.shared_policy_group.model.SharedPolicyGroupCRD;
 import io.gravitee.apim.core.validation.Validator;
+import io.gravitee.apim.infra.adapter.GraviteeJacksonMapper;
+import io.gravitee.apim.infra.credential.SpelSecretExpressionParser;
 import io.gravitee.definition.model.v4.ApiType;
 import io.gravitee.definition.model.v4.flow.step.Step;
 import java.util.List;
@@ -53,11 +58,25 @@ class ValidateSharedPolicyGroupCRDDomainServiceTest {
 
     final PolicyValidationDomainService policyGroupValidationService = mock(PolicyValidationDomainService.class);
 
+    final SecretReferencePermissionDomainService secretReferencePermissionDomainService = new SecretReferencePermissionDomainService(
+        new SpelSecretExpressionParser(),
+        mock(PermissionDomainService.class),
+        new CredentialCrudServiceInMemory(),
+        GraviteeJacksonMapper.getInstance()
+    );
     final SharedPolicyGroupCrudServiceInMemory sharedPolicyGroupCrudService = new SharedPolicyGroupCrudServiceInMemory(List.of());
     final ValidateCreateSharedPolicyGroupDomainService validateCreateSharedPolicyGroupDomainService =
-        new ValidateCreateSharedPolicyGroupDomainService(sharedPolicyGroupCrudService, policyGroupValidationService);
+        new ValidateCreateSharedPolicyGroupDomainService(
+            sharedPolicyGroupCrudService,
+            policyGroupValidationService,
+            secretReferencePermissionDomainService
+        );
     final ValidateUpdateSharedPolicyGroupDomainService validateUpdateSharedPolicyGroupDomainService =
-        new ValidateUpdateSharedPolicyGroupDomainService(sharedPolicyGroupCrudService, policyGroupValidationService);
+        new ValidateUpdateSharedPolicyGroupDomainService(
+            sharedPolicyGroupCrudService,
+            policyGroupValidationService,
+            secretReferencePermissionDomainService
+        );
 
     final ValidateSharedPolicyGroupCRDDomainService cut = new ValidateSharedPolicyGroupCRDDomainService(
         sharedPolicyGroupCrudService,
@@ -74,6 +93,46 @@ class ValidateSharedPolicyGroupCRDDomainServiceTest {
 
     @Nested
     class Create {
+
+        @Test
+        void should_report_a_step_that_references_a_secret_of_another_environment() {
+            SharedPolicyGroupCRD aCRD = SharedPolicyGroupFixtures.aSharedPolicyGroupCRD()
+                .toBuilder()
+                .steps(
+                    List.of(
+                        Step.builder()
+                            .policy("test-policy")
+                            .enabled(true)
+                            .configuration("{ \"value\": \"{#secrets.get('/gravitee/db-password:value?envId=other-env')}\" }")
+                            .build()
+                    )
+                )
+                .build();
+
+            var result = cut.validateAndSanitize(new ValidateSharedPolicyGroupCRDDomainService.Input(AUDIT_INFO, aCRD));
+
+            assertThat(result.severe()).hasValueSatisfying(errors ->
+                assertThat(errors)
+                    .extracting(Validator.Error::getMessage)
+                    .anyMatch(message -> message.contains("?envId=" + ENV_ID))
+            );
+        }
+
+        @Test
+        void should_report_a_rejected_secret_reference_that_holds_a_percent_sign() {
+            SharedPolicyGroupCRD aCRD = SharedPolicyGroupFixtures.aSharedPolicyGroupCRD()
+                .toBuilder()
+                .steps(List.of(stepReferencing("/gravitee/db-password:value?envId=other%25env")))
+                .build();
+
+            var result = cut.validateAndSanitize(new ValidateSharedPolicyGroupCRDDomainService.Input(AUDIT_INFO, aCRD));
+
+            assertThat(result.severe()).hasValueSatisfying(errors ->
+                assertThat(errors)
+                    .extracting(Validator.Error::getMessage)
+                    .anyMatch(message -> message.contains("envId=other%25env"))
+            );
+        }
 
         @Test
         void should_preserve_pre_set_ids() {
@@ -189,6 +248,34 @@ class ValidateSharedPolicyGroupCRDDomainServiceTest {
                 errors -> assertThat(errors).hasSize(1).extracting(Validator.Error::getMessage).contains("Invalid policy configuration")
             );
         }
+
+        @Test
+        void should_return_error_when_enabled_step_has_no_policy() {
+            SharedPolicyGroupCRD aCRD = SharedPolicyGroupFixtures.aSharedPolicyGroupCRD()
+                .toBuilder()
+                .steps(List.of(Step.builder().name("Test step").configuration("{}").build()))
+                .build();
+
+            var result = cut.validateAndSanitize(new ValidateSharedPolicyGroupCRDDomainService.Input(AUDIT_INFO, aCRD));
+
+            assertThat(result.severe()).hasValueSatisfying(errors ->
+                assertThat(errors)
+                    .extracting(Validator.Error::getMessage)
+                    .containsExactly("Policy is required for enabled step at index 0.")
+            );
+        }
+
+        @Test
+        void should_not_return_error_when_disabled_step_has_no_policy() {
+            SharedPolicyGroupCRD aCRD = SharedPolicyGroupFixtures.aSharedPolicyGroupCRD()
+                .toBuilder()
+                .steps(List.of(Step.builder().name("Test step").enabled(false).build()))
+                .build();
+
+            var result = cut.validateAndSanitize(new ValidateSharedPolicyGroupCRDDomainService.Input(AUDIT_INFO, aCRD));
+
+            assertThat(result.severe()).isEmpty();
+        }
     }
 
     @Nested
@@ -222,6 +309,25 @@ class ValidateSharedPolicyGroupCRDDomainServiceTest {
         }
 
         @Test
+        void should_report_a_rejected_secret_reference_that_holds_a_percent_sign() {
+            SharedPolicyGroupCRD aCRD = SharedPolicyGroupFixtures.aSharedPolicyGroupCRD()
+                .toBuilder()
+                .crossId("spg-cross-id")
+                .steps(List.of(stepReferencing("/gravitee/db-password:value?envId=other%25env")))
+                .build();
+            var existingSpg = aCRD.toSharedPolicyGroup().toBuilder().id("existing-spg-id").environmentId(ENV_ID).steps(List.of()).build();
+            sharedPolicyGroupCrudService.initWith(List.of(existingSpg));
+
+            var result = cut.validateAndSanitize(new ValidateSharedPolicyGroupCRDDomainService.Input(AUDIT_INFO, aCRD));
+
+            assertThat(result.severe()).hasValueSatisfying(errors ->
+                assertThat(errors)
+                    .extracting(Validator.Error::getMessage)
+                    .anyMatch(message -> message.contains("envId=other%25env"))
+            );
+        }
+
+        @Test
         void should_set_spg_id_from_existing() {
             SharedPolicyGroupCRD aCRD = SharedPolicyGroupFixtures.aSharedPolicyGroupCRD().toBuilder().crossId("spg-cross-id").build();
             var existingSpg = aCRD.toSharedPolicyGroup().toBuilder().id("existing-spg-id").environmentId(ENV_ID).build();
@@ -248,5 +354,45 @@ class ValidateSharedPolicyGroupCRDDomainServiceTest {
                 errors -> assertThat(errors).hasSize(1).extracting(Validator.Error::getMessage).contains("Invalid policy configuration")
             );
         }
+
+        @Test
+        void should_return_error_when_enabled_step_has_no_policy() {
+            SharedPolicyGroupCRD aCRD = SharedPolicyGroupFixtures.aSharedPolicyGroupCRD()
+                .toBuilder()
+                .crossId("spg-cross-id")
+                .steps(List.of(Step.builder().name("Test step").configuration("{}").build()))
+                .build();
+            sharedPolicyGroupCrudService.initWith(List.of(aCRD.toSharedPolicyGroup()));
+
+            var result = cut.validateAndSanitize(new ValidateSharedPolicyGroupCRDDomainService.Input(AUDIT_INFO, aCRD));
+
+            assertThat(result.severe()).hasValueSatisfying(errors ->
+                assertThat(errors)
+                    .extracting(Validator.Error::getMessage)
+                    .containsExactly("Policy is required for enabled step at index 0.")
+            );
+        }
+
+        @Test
+        void should_not_return_error_when_disabled_step_has_no_policy() {
+            SharedPolicyGroupCRD aCRD = SharedPolicyGroupFixtures.aSharedPolicyGroupCRD()
+                .toBuilder()
+                .crossId("spg-cross-id")
+                .steps(List.of(Step.builder().name("Test step").enabled(false).build()))
+                .build();
+            sharedPolicyGroupCrudService.initWith(List.of(aCRD.toSharedPolicyGroup()));
+
+            var result = cut.validateAndSanitize(new ValidateSharedPolicyGroupCRDDomainService.Input(AUDIT_INFO, aCRD));
+
+            assertThat(result.severe()).isEmpty();
+        }
+    }
+
+    private static Step stepReferencing(String path) {
+        return Step.builder()
+            .policy("test-policy")
+            .enabled(true)
+            .configuration("{ \"value\": \"{#secrets.get('" + path + "')}\" }")
+            .build();
     }
 }

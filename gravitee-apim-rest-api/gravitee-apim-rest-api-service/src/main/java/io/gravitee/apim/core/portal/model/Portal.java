@@ -16,7 +16,8 @@
 package io.gravitee.apim.core.portal.model;
 
 import jakarta.annotation.Nonnull;
-import java.net.URL;
+import jakarta.annotation.Nullable;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -27,6 +28,11 @@ import lombok.Getter;
 
 @Getter
 public class Portal {
+
+    /** The order the environment's portals are offered in. */
+    public static final Comparator<Portal> DEFAULT_FIRST_THEN_BY_NAME = Comparator.comparing((Portal portal) -> !portal.isDefault())
+        .thenComparing(Portal::getName, String.CASE_INSENSITIVE_ORDER)
+        .thenComparing(portal -> portal.getId().toString());
 
     @Nonnull
     private final PortalId id;
@@ -49,8 +55,14 @@ public class Portal {
     @Getter(AccessLevel.NONE)
     private boolean defaultPortal;
 
-    @Nonnull
-    private URL url;
+    // Before the console could create portals, every portal that is not the default one came from the Automation API.
+    private final boolean createdFromConsole;
+
+    /**
+     * The access point this portal is served at; null while its environment has no usable portal URL, and on a
+     * multi-tenant installation, where APIM assigns no access point.
+     */
+    private String accessPointId;
 
     private Portal(
         PortalId id,
@@ -60,7 +72,8 @@ public class Portal {
         PortalNavigationStructure navigationStructure,
         String activeThemeId,
         boolean defaultPortal,
-        URL url
+        boolean createdFromConsole,
+        String accessPointId
     ) {
         this.id = id;
         this.environmentId = environmentId;
@@ -69,29 +82,43 @@ public class Portal {
         this.navigationStructure = orEmpty(navigationStructure);
         this.activeThemeId = activeThemeId;
         this.defaultPortal = defaultPortal;
-        this.url = url;
+        this.createdFromConsole = createdFromConsole;
+        this.accessPointId = accessPointId;
     }
 
-    /** New portal served at {@code url}, with a random id and no navigation. */
-    public static Portal create(String environmentId, String organizationId, String name, @Nonnull URL url) {
-        return newPortal(environmentId, organizationId, name, false, url);
+    /** New portal served at this access point, with a random id and no navigation. */
+    public static Portal create(String environmentId, String organizationId, String name, @Nullable String accessPointId) {
+        return newPortal(environmentId, organizationId, name, false, accessPointId);
     }
 
-    /** New default portal of the environment, served at {@code url}, with a random id and no navigation. */
-    public static Portal createDefault(String environmentId, String organizationId, String name, @Nonnull URL url) {
-        return newPortal(environmentId, organizationId, name, true, url);
+    /** New default portal of the environment, served at this access point, with a random id and no navigation. */
+    public static Portal createDefault(String environmentId, String organizationId, String name, @Nullable String accessPointId) {
+        return newPortal(environmentId, organizationId, name, true, accessPointId);
     }
 
-    /** New portal with a known id (HRID-derived), served at {@code url}, with no navigation. */
-    public static Portal create(PortalId id, String environmentId, String organizationId, String name, @Nonnull URL url) {
-        return newPortal(id, environmentId, organizationId, name, false, url);
+    /** New portal with a known id (HRID-derived), served at this access point, with no navigation. */
+    public static Portal create(PortalId id, String environmentId, String organizationId, String name, @Nullable String accessPointId) {
+        return newPortal(id, environmentId, organizationId, name, false, false, accessPointId);
     }
 
-    private static Portal newPortal(String environmentId, String organizationId, String name, boolean defaultPortal, URL url) {
-        return newPortal(PortalId.random(), environmentId, organizationId, name, defaultPortal, url);
+    /** New portal created from the console, served at this access point, with a random id and no navigation: the console manages it. */
+    public static Portal createFromConsole(String environmentId, String organizationId, String name, @Nullable String accessPointId) {
+        return newPortal(PortalId.random(), environmentId, organizationId, name, false, true, accessPointId);
     }
 
-    private static Portal newPortal(PortalId id, String environmentId, String organizationId, String name, boolean defaultPortal, URL url) {
+    private static Portal newPortal(String environmentId, String organizationId, String name, boolean defaultPortal, String accessPointId) {
+        return newPortal(PortalId.random(), environmentId, organizationId, name, defaultPortal, false, accessPointId);
+    }
+
+    private static Portal newPortal(
+        PortalId id,
+        String environmentId,
+        String organizationId,
+        String name,
+        boolean defaultPortal,
+        boolean createdFromConsole,
+        String accessPointId
+    ) {
         return new Portal(
             id,
             environmentId,
@@ -100,7 +127,8 @@ public class Portal {
             PortalNavigationStructure.empty(),
             null,
             defaultPortal,
-            Objects.requireNonNull(url, "url")
+            createdFromConsole,
+            accessPointId
         );
     }
 
@@ -113,9 +141,34 @@ public class Portal {
         PortalNavigationStructure navigationStructure,
         String activeThemeId,
         boolean defaultPortal,
-        URL url
+        String accessPointId
     ) {
-        return new Portal(id, environmentId, organizationId, name, navigationStructure, activeThemeId, defaultPortal, url);
+        return of(id, environmentId, organizationId, name, navigationStructure, activeThemeId, defaultPortal, false, accessPointId);
+    }
+
+    /** Reconstitute a persisted portal with all its fields, including whether the console created it. */
+    public static Portal of(
+        PortalId id,
+        String environmentId,
+        String organizationId,
+        String name,
+        PortalNavigationStructure navigationStructure,
+        String activeThemeId,
+        boolean defaultPortal,
+        boolean createdFromConsole,
+        String accessPointId
+    ) {
+        return new Portal(
+            id,
+            environmentId,
+            organizationId,
+            name,
+            navigationStructure,
+            activeThemeId,
+            defaultPortal,
+            createdFromConsole,
+            accessPointId
+        );
     }
 
     /** Keeps the portals whose name contains {@code query}, ignoring case; null or blank keeps them all. */
@@ -149,8 +202,8 @@ public class Portal {
         this.activeThemeId = activeThemeId;
     }
 
-    public void changeUrl(@Nonnull URL url) {
-        this.url = Objects.requireNonNull(url, "url");
+    public void linkAccessPoint(@Nonnull String accessPointId) {
+        this.accessPointId = Objects.requireNonNull(accessPointId, "accessPointId");
     }
 
     /** @deprecated Portal is a mutable entity: use {@link #update(String, PortalNavigationStructure, String)}. */
@@ -164,7 +217,8 @@ public class Portal {
             navigationStructure,
             this.activeThemeId,
             this.defaultPortal,
-            this.url
+            this.createdFromConsole,
+            this.accessPointId
         );
     }
 
@@ -179,7 +233,8 @@ public class Portal {
             this.navigationStructure,
             activeThemeId,
             this.defaultPortal,
-            this.url
+            this.createdFromConsole,
+            this.accessPointId
         );
     }
 

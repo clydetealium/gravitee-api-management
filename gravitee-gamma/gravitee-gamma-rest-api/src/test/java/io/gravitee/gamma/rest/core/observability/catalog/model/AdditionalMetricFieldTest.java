@@ -71,7 +71,11 @@ class AdditionalMetricFieldTest {
             "additional-metrics.long_a b",
             "additional-metrics.long_é",
             "long_failover_count",
-            "custom.basket",
+            "custom.",
+            "custom..a",
+            "custom.a.",
+            "custom.a\"b",
+            "custom.a*b",
             "HTTP_STATUS",
             "",
         }
@@ -103,9 +107,61 @@ class AdditionalMetricFieldTest {
     }
 
     @Test
+    void should_tell_a_key_naming_a_custom_metric_after_its_type_prefix() {
+        assertThat(keys.field("additional-metrics.keyword_custom.fraud-tier").namesCustomMetric()).isTrue();
+        assertThat(keys.field("additional-metrics.long_custom.retries").namesCustomMetric()).isTrue();
+        assertThat(keys.field("additional-metrics.keyword_customer.tier").namesCustomMetric()).isFalse();
+        assertThat(keys.field("additional-metrics.double_custom_basket-value").namesCustomMetric()).isFalse();
+        assertThat(
+            new AdditionalMetricField(
+                AdditionalMetricField.Root.CUSTOM,
+                "keyword_custom.x",
+                AdditionalMetricValueType.KEYWORD
+            ).namesCustomMetric()
+        ).isFalse();
+    }
+
+    @Test
     void should_tell_the_reserved_custom_form() {
         assertThat(keys.field("additional-metrics.double_custom_basket-value").isReserved()).isTrue();
         assertThat(keys.field("additional-metrics.double_customer_basket").isReserved()).isFalse();
         assertThat(keys.field("additional-metrics.keyword_my_custom_tag").isReserved()).isFalse();
+    }
+
+    /** The reserved typed family lives in the additional-metrics map (OBS-172): under custom. the spelling is a plain key. */
+    @Test
+    void should_not_reserve_a_custom_key_spelt_like_the_typed_form() {
+        assertThat(keys.field("custom.keyword_custom_x").isReserved()).isFalse();
+        assertThat(keys.writableField("custom.keyword_custom_x").name()).isEqualTo("custom.keyword_custom_x");
+    }
+
+    @Test
+    void should_read_a_custom_name_as_a_keyword_of_the_custom_root() {
+        var field = keys.field("custom.fraud-tier");
+
+        assertThat(field.root()).isEqualTo(AdditionalMetricField.Root.CUSTOM);
+        assertThat(field.rawKey()).isEqualTo("fraud-tier");
+        assertThat(field.servedRawKey()).isEqualTo("custom.fraud-tier");
+        assertThat(field.valueType()).isEqualTo(AdditionalMetricValueType.KEYWORD);
+        assertThat(field.takesUnit()).isFalse();
+        assertThat(keys.field("additional-metrics.keyword_tier").takesUnit()).isTrue();
+    }
+
+    @Test
+    void should_accept_a_custom_name_of_256_characters_and_refuse_257_with_the_custom_rule() {
+        String atLimit = "custom." + "a".repeat(256);
+
+        assertThat(keys.field(atLimit).name()).hasSize(263);
+        assertThatThrownBy(() -> keys.field(atLimit + "a"))
+            .hasMessageContaining("is not a valid field name: a custom metric is named custom.<name>")
+            .extracting("technicalCode")
+            .isEqualTo("observability.metric_definition.invalid_name");
+    }
+
+    @Test
+    void should_name_both_roots_when_a_name_has_neither() {
+        assertThatThrownBy(() -> keys.field("HTTP_STATUS")).hasMessage(
+            "'HTTP_STATUS' is not an additional or custom metric field: it must start with 'additional-metrics.' or 'custom.'"
+        );
     }
 }

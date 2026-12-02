@@ -23,10 +23,14 @@ export interface BootstrapConfig {
     managementBaseURL: string;
     gammaBaseURL: string;
     organizationId: string;
+    /** Classic console origin, used to deep-link features that still live there. */
+    consoleUrl: string;
     identityProviders: SocialIdentityProvider[];
     localLoginEnabled: boolean;
     registrationEnabled: boolean;
     automaticValidationEnabled: boolean;
+    /** Whether the Management API returns the identity provider's ID token after an SSO login. */
+    idTokenExposed: boolean;
     managementTitle?: string;
 }
 
@@ -52,11 +56,17 @@ function organizationManagementUrl(managementBaseURL: string, organizationId: st
     return `${sanitizeBaseURL(managementBaseURL)}/organizations/${organizationId}`;
 }
 
-type ConsoleAccessSettings = Pick<BootstrapConfig, 'localLoginEnabled' | 'registrationEnabled' | 'automaticValidationEnabled'>;
+type ConsoleAccessSettings = Pick<
+    BootstrapConfig,
+    'localLoginEnabled' | 'registrationEnabled' | 'automaticValidationEnabled' | 'idTokenExposed'
+>;
 
 type ConsoleSettings = ConsoleAccessSettings & Pick<BootstrapConfig, 'managementTitle'>;
 
 interface ManagementConsoleSettings {
+    authentication?: {
+        exposeIdToken?: { enabled?: boolean };
+    };
     management?: {
         title?: unknown;
         userCreation?: { enabled?: boolean };
@@ -69,6 +79,8 @@ const UNREAD_CONSOLE_ACCESS_SETTINGS: ConsoleAccessSettings = {
     localLoginEnabled: false,
     registrationEnabled: false,
     automaticValidationEnabled: false,
+    // An SSO login must still complete: the sign-in then accepts a response without an ID token.
+    idTokenExposed: false,
 };
 
 /** A body that is not an object counts as unread, like a failed request, so it cannot reopen a gate. */
@@ -76,12 +88,13 @@ function consoleAccessSettingsFrom(consoleJson: unknown): ConsoleAccessSettings 
     if (!consoleJson || typeof consoleJson !== 'object') {
         return undefined;
     }
-    const { management } = consoleJson as ManagementConsoleSettings;
+    const { authentication, management } = consoleJson as ManagementConsoleSettings;
     // Unlike local login, registration defaults to off: only an explicit `true` opens sign-up.
     return {
         localLoginEnabled: isLocalLoginEnabled(consoleJson as LocalLoginConsoleSettings),
         registrationEnabled: management?.userCreation?.enabled === true,
         automaticValidationEnabled: management?.automaticValidation?.enabled === true,
+        idTokenExposed: authentication?.exposeIdToken?.enabled !== false,
     };
 }
 
@@ -165,6 +178,7 @@ export const useBootstrapStore = create<BootstrapState>()(
 
                     const managementBaseURL = sanitizeBaseURL(bootstrap.managementBaseURL);
                     const organizationId = bootstrap.organizationId as string;
+                    const consoleUrl = sanitizeBaseURL(bootstrap.consoleUrl);
                     const loginMethods = await loadLoginMethods(managementBaseURL, organizationId);
                     const loginMethodsFetchedAt =
                         loginMethods.identityProviders !== undefined && loginMethods.consoleSettings !== undefined ? Date.now() : null;
@@ -174,6 +188,7 @@ export const useBootstrapStore = create<BootstrapState>()(
                             managementBaseURL,
                             gammaBaseURL: sanitizeBaseURL(bootstrap.gammaBaseURL),
                             organizationId,
+                            consoleUrl,
                             identityProviders: loginMethods.identityProviders ?? [],
                             ...(loginMethods.consoleSettings ?? UNREAD_CONSOLE_ACCESS_SETTINGS),
                         },
@@ -216,6 +231,7 @@ export const useBootstrapStore = create<BootstrapState>()(
                         localLoginEnabled: consoleSettings?.localLoginEnabled ?? current.localLoginEnabled,
                         registrationEnabled: consoleSettings?.registrationEnabled ?? current.registrationEnabled,
                         automaticValidationEnabled: consoleSettings?.automaticValidationEnabled ?? current.automaticValidationEnabled,
+                        idTokenExposed: consoleSettings?.idTokenExposed ?? current.idTokenExposed,
                         managementTitle: consoleSettings ? consoleSettings.managementTitle : current.managementTitle,
                     },
                     loginMethodsFetchedAt:

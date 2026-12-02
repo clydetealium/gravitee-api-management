@@ -39,13 +39,13 @@ class PolicyPluginDtoTest {
         for (var flow : PolicyFlowType.values()) {
             flows.put(flow, List.of("REQUEST"));
         }
-        var policy = new PlatformPolicyPlugin(PlatformPlugin.builder().id("policy").build(), new DeclaredFlows(flows));
+        var policy = new PlatformPolicyPlugin(PlatformPlugin.builder().id("policy").build(), false, new DeclaredFlows(flows));
 
         JsonNode flow = new ObjectMapper().valueToTree(PolicyPluginDto.from(policy)).get("flow");
 
         Iterable<String> keys = flow::fieldNames;
         assertThat(StreamSupport.stream(keys.spliterator(), false).toList())
             .as("flow keys")
-            .containsExactly("http-proxy", "http-message", "native-kafka", "mcp-proxy", "llm-proxy", "a2a-proxy", "guardian");
+            .containsExactly("http-proxy", "http-message", "native-kafka", "mcp-proxy", "llm-proxy", "a2a-proxy", "guardrail");
     }
 }

@@ -20,12 +20,18 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import io.gravitee.apim.core.observability.model.AdditionalMetricField;
 import io.gravitee.common.http.HttpStatusCode;
+import io.gravitee.gamma.rest.core.observability.catalog.inmemory.InMemoryAdditionalMetricDefinitionRepository;
+import io.gravitee.gamma.rest.core.observability.catalog.model.AdditionalMetricDefinition;
+import io.gravitee.gamma.rest.core.observability.filter.domain_service.EndUserDisplayDomainService;
 import io.gravitee.gamma.rest.core.observability.filter.inmemory.InMemoryObservabilityFilterDataPort;
 import io.gravitee.gamma.rest.core.observability.filter.model.FilterValue;
+import io.gravitee.gamma.rest.core.observability.filter.port.service_provider.FilterRegistry;
 import io.gravitee.gamma.rest.core.observability.filter.use_case.GetObservabilityFilterDefinitionsUseCase;
 import io.gravitee.gamma.rest.core.observability.filter.use_case.GetObservabilityFilterValuesUseCase;
 import io.gravitee.gamma.rest.core.observability.filter.use_case.ResolveObservabilityFilterLabelsUseCase;
+import io.gravitee.gamma.rest.infra.adapter.AdditionalMetricGrammarPortAdapter;
 import io.gravitee.gamma.rest.infra.adapter.SpiFilterRegistry;
 import io.gravitee.gamma.rest.resource.AbstractResourceTest;
 import io.gravitee.gamma.rest.resource.observability.filters.ObservabilityFilterValuesResourceTest.ValuesTestConfiguration;
@@ -33,12 +39,14 @@ import io.gravitee.gamma.rest.spring.ResourceContextConfiguration;
 import io.gravitee.rest.api.model.EnvironmentEntity;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import java.time.Instant;
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Import;
 import org.springframework.test.context.ContextConfiguration;
 
 /**
@@ -53,6 +61,9 @@ class ObservabilityFilterValuesResourceTest extends AbstractResourceTest {
 
     @Inject
     private InMemoryObservabilityFilterDataPort dataPort;
+
+    @Inject
+    private InMemoryAdditionalMetricDefinitionRepository records;
 
     @Override
     protected String contextPath() {
@@ -70,6 +81,7 @@ class ObservabilityFilterValuesResourceTest extends AbstractResourceTest {
     @AfterEach
     void resetStore() {
         dataPort.reset();
+        records.reset();
     }
 
     @Test
@@ -99,6 +111,86 @@ class ObservabilityFilterValuesResourceTest extends AbstractResourceTest {
         assertThat(dataPort.lastCall()).isEmpty();
     }
 
+    /** E2E finding C2: a name breaking the field grammar is a 400 naming the rule, not a 404, on both forms. */
+    @Test
+    void should_answer_400_naming_the_rule_for_a_custom_name_outside_the_grammar() {
+        for (var response : List.of(
+            rootTarget("custom.a..b/values").request().get(),
+            rootTarget("values").queryParam("name", "custom.a..b").request().get()
+        )) {
+            assertThat(response.getStatus()).isEqualTo(HttpStatusCode.BAD_REQUEST_400);
+            JsonNode body = response.readEntity(JsonNode.class);
+            assertThat(body.get("technicalCode").asText()).isEqualTo("observability.filter.invalid_name");
+            assertThat(body.get("message").asText()).isEqualTo(
+                "Filter 'custom.a..b' is not a valid field name: " + AdditionalMetricField.CUSTOM_NAME_RULE
+            );
+        }
+        assertThat(dataPort.lastCall()).isEmpty();
+    }
+
+    /** Hiding a key from the pickers is not a redaction: its values are listed the same, exposed or not. */
+    @Test
+    void should_list_the_values_of_a_hidden_custom_key_as_when_it_is_exposed() {
+        dataPort.givenKeywordValues("custom.fraud-tier", List.of(new FilterValue("gold", null), new FilterValue("silver", null)));
+        records.create(fraudTierRecord(true));
+        JsonNode exposed = rootTarget("values").queryParam("name", "custom.fraud-tier").request().get().readEntity(JsonNode.class);
+        records.reset();
+        records.create(fraudTierRecord(false));
+
+        Response hidden = rootTarget("values").queryParam("name", "custom.fraud-tier").request().get();
+
+        assertThat(hidden.getStatus()).isEqualTo(HttpStatusCode.OK_200);
+        JsonNode body = hidden.readEntity(JsonNode.class);
+        assertThat(body.get("data"))
+            .extracting(node -> node.get("value").asText())
+            .contains("gold", "silver");
+        assertThat(body).isEqualTo(exposed);
+    }
+
+    private static AdditionalMetricDefinition fraudTierRecord(boolean exposed) {
+        return new AdditionalMetricDefinition(
+            "fraud-tier",
+            ENVIRONMENT,
+            new AdditionalMetricGrammarPortAdapter().parse("custom.fraud-tier").orElseThrow(),
+            "Fraud tier",
+            null,
+            null,
+            exposed,
+            Instant.EPOCH,
+            Instant.EPOCH
+        );
+    }
+
+    /** The test organization leaves {@code logging.user.displayed} off. */
+    @Test
+    void should_answer_400_to_the_end_user_values_while_the_organization_does_not_display_it() {
+        Response response = rootTarget("USER/values").request().get();
+
+        assertThat(response.getStatus()).isEqualTo(HttpStatusCode.BAD_REQUEST_400);
+        assertThat(response.readEntity(JsonNode.class).get("technicalCode").asText()).isEqualTo(
+            "observability.filter.end_user_not_displayed"
+        );
+        assertThat(dataPort.lastCall()).isEmpty();
+    }
+
+    @Test
+    void should_answer_400_to_the_end_user_values_by_name_while_the_organization_does_not_display_it() {
+        Response response = rootTarget("values").queryParam("name", "USER").request().get();
+
+        assertThat(response.getStatus()).isEqualTo(HttpStatusCode.BAD_REQUEST_400);
+        assertThat(response.readEntity(JsonNode.class).get("technicalCode").asText()).isEqualTo(
+            "observability.filter.end_user_not_displayed"
+        );
+        assertThat(dataPort.lastCall()).isEmpty();
+    }
+
+    @Test
+    void should_still_answer_404_for_a_name_under_no_dynamic_root() {
+        Response response = rootTarget("UNKNOWN/values").request().get();
+
+        assertThat(response.getStatus()).isEqualTo(HttpStatusCode.NOT_FOUND_404);
+    }
+
     @Test
     void should_answer_400_for_a_page_beyond_the_maximum() {
         Response response = rootTarget("ENTRYPOINT/values").queryParam("page", 10_001).request().get();
@@ -107,7 +199,12 @@ class ObservabilityFilterValuesResourceTest extends AbstractResourceTest {
         assertThat(dataPort.lastCall()).isEmpty();
     }
 
+    /**
+     * Spring builds the values use case, so a port it may come to need is resolved from this context, where the record
+     * store holding a hidden key is the only one.
+     */
     @Configuration
+    @Import(GetObservabilityFilterValuesUseCase.class)
     static class ValuesTestConfiguration {
 
         @Bean
@@ -121,13 +218,23 @@ class ObservabilityFilterValuesResourceTest extends AbstractResourceTest {
         }
 
         @Bean
+        InMemoryAdditionalMetricDefinitionRepository additionalMetricDefinitionRepository() {
+            return new InMemoryAdditionalMetricDefinitionRepository();
+        }
+
+        @Bean
         InMemoryObservabilityFilterDataPort observabilityFilterDataPort() {
             return new InMemoryObservabilityFilterDataPort();
         }
 
         @Bean
-        GetObservabilityFilterValuesUseCase getObservabilityFilterValuesUseCase(InMemoryObservabilityFilterDataPort dataPort) {
-            return new GetObservabilityFilterValuesUseCase(new SpiFilterRegistry(), dataPort);
+        FilterRegistry filterRegistry() {
+            return new SpiFilterRegistry();
+        }
+
+        @Bean
+        EndUserDisplayDomainService endUserDisplayDomainService() {
+            return new EndUserDisplayDomainService(organizationId -> false);
         }
     }
 }

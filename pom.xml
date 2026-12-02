@@ -36,7 +36,7 @@
 
   <properties>
     <!-- Version properties -->
-    <revision>4.14.0</revision>
+    <revision>4.15.0</revision>
     <sha1 />
     <changelist>-SNAPSHOT</changelist>
 
@@ -50,31 +50,35 @@
              https://github.com/awhitford/lombok.maven/issues/179 -->
     <maven-lombok.version>1.18.48</maven-lombok.version>
     <!-- Gravitee dependencies version -->
-    <gravitee-bom.version>9.0.11</gravitee-bom.version>
+    <gravitee-bom.version>9.0.12</gravitee-bom.version>
     <gravitee-alert-api.version>4.0.0</gravitee-alert-api.version>
     <gravitee-cockpit-api.version>4.1.0</gravitee-cockpit-api.version>
     <gravitee-cloud-initializer.version>3.2.0</gravitee-cloud-initializer.version>
     <logback-ecs-encoder.version>1.8.0</logback-ecs-encoder.version>
-    <gravitee-common.version>5.2.2</gravitee-common.version>
-    <gravitee-common-elasticsearch.version>7.6.0</gravitee-common-elasticsearch.version>
+    <gravitee-common.version>5.3.0</gravitee-common.version>
+    <gravitee-common-elasticsearch.version>7.7.0</gravitee-common-elasticsearch.version>
     <gravitee-common-mcp.version>2.3.0</gravitee-common-mcp.version>
     <gravitee-connector-api.version>2.0.0</gravitee-connector-api.version>
     <gravitee-exchange.version>3.1.0</gravitee-exchange.version>
     <gravitee-expression-language.version>5.0.1</gravitee-expression-language.version>
     <gravitee-fetcher-api.version>3.0.0</gravitee-fetcher-api.version>
-    <gravitee-gateway-api.version>7.2.0-alpha.4</gravitee-gateway-api.version>
+    <gravitee-gateway-api.version>7.4.0</gravitee-gateway-api.version>
+    <!-- In the gateway lib, so the floor for its two consumers: gravitee-resource-ai-model-api and the inference service plugin -->
+    <gravitee-inference-api.version>3.0.1</gravitee-inference-api.version>
     <gravitee-integration-api.version>6.0.1</gravitee-integration-api.version>
-    <gravitee-agent-provider-api.version>1.0.0-alpha.6</gravitee-agent-provider-api.version>
-    <gravitee-json-validation.version>3.0.5</gravitee-json-validation.version>
+    <gravitee-agent-provider-api.version>1.0.0</gravitee-agent-provider-api.version>
+    <gravitee-json-validation.version>3.1.0</gravitee-json-validation.version>
     <gravitee-kubernetes.version>4.0.1</gravitee-kubernetes.version>
-    <gravitee-node.version>9.20.1</gravitee-node.version>
-    <gravitee-notifier-api.version>2.0.0</gravitee-notifier-api.version>
+    <gravitee-node.version>9.22.2</gravitee-node.version>
+    <gravitee-notifier-api.version>2.0.2</gravitee-notifier-api.version>
     <gravitee-platform-repository-api.version>2.0.0</gravitee-platform-repository-api.version>
-    <gravitee-plugin.version>5.2.0-alpha.1</gravitee-plugin.version>
+    <gravitee-plugin.version>5.2.0</gravitee-plugin.version>
     <gravitee-plugin-common-configurations.version>1.5.1</gravitee-plugin-common-configurations.version>
+    <gravitee-runtime-overlay-definition.version>1.0.0-alpha.1</gravitee-runtime-overlay-definition.version>
     <gravitee-policy-api.version>2.0.0</gravitee-policy-api.version>
-    <gravitee-reporter-api.version>3.4.0</gravitee-reporter-api.version>
+    <gravitee-reporter-api.version>3.6.0</gravitee-reporter-api.version>
     <gravitee-resource-api.version>2.0.0</gravitee-resource-api.version>
+    <gravitee-resource-ai-model-api.version>3.0.0</gravitee-resource-ai-model-api.version>
     <gravitee-resource-auth-provider-api.version>2.0.0</gravitee-resource-auth-provider-api.version>
     <gravitee-resource-cache-provider-api.version>3.0.0</gravitee-resource-cache-provider-api.version>
     <gravitee-resource-content-provider-api.version>2.0.0</gravitee-resource-content-provider-api.version>
@@ -82,7 +86,7 @@
     <gravitee-resource-schema-registry-provider-api.version>1.2.0</gravitee-resource-schema-registry-provider-api.version>
     <gravitee-resource-storage-api.version>1.1.0</gravitee-resource-storage-api.version>
     <gravitee-scoring-api.version>1.0.1</gravitee-scoring-api.version>
-    <gravitee-secret-api.version>4.0.0</gravitee-secret-api.version>
+    <gravitee-secret-api.version>4.2.0</gravitee-secret-api.version>
     <gravitee-service-discovery-api.version>1.1.1</gravitee-service-discovery-api.version>
     <gravitee-spec-gen-api.version>2.0.0</gravitee-spec-gen-api.version>
 
@@ -139,6 +143,9 @@
     <!-- !! Transitive dependency !! need to remove when kafka-clients will include a lz4-java version
     higher than or equal to 1.11.4 -->
     <lz4-java.version>1.11.4</lz4-java.version>
+    <!-- !! Transitive dependency !! need to remove when kafka-clients will include a snappy-java version
+    higher than or equal to 1.1.10.9 -->
+    <snappy-java.version>1.1.10.9</snappy-java.version>
     <lucene.version>10.5.1</lucene.version>
     <lombok-mapstruct-binding.version>0.2.0</lombok-mapstruct-binding.version>
     <mapstruct.version>1.6.3</mapstruct.version>
@@ -187,7 +194,7 @@
         <!-- gravitee-connector-http is shared with the engine (gateway tests-sdk & standalone-container),
              so it stays here. The full bundled-plugin version catalog moved to
              gravitee-apim-distribution/pom.xml (the distribution owns which plugin versions it ships). -->
-    <gravitee-connector-http.version>6.0.5</gravitee-connector-http.version>
+    <gravitee-connector-http.version>6.0.7</gravitee-connector-http.version>
   </properties>
 
   <scm>

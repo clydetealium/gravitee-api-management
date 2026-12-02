@@ -36,9 +36,12 @@ import io.gravitee.apim.core.gateway.query_service.InstanceQueryService;
 import io.gravitee.apim.core.log.crud_service.AggregatedMessageLogCrudService;
 import io.gravitee.apim.core.log.crud_service.AuthzDecisionLogsCrudService;
 import io.gravitee.apim.core.log.crud_service.ConnectionLogsCrudService;
+import io.gravitee.apim.core.log.crud_service.GuardrailDecisionLogsCrudService;
 import io.gravitee.apim.core.log.model.AggregatedMessageLog;
 import io.gravitee.apim.core.log.model.AuthzDecisionLog;
 import io.gravitee.apim.core.log.model.AuthzDecisionLogFilters;
+import io.gravitee.apim.core.log.model.GuardrailDecisionLog;
+import io.gravitee.apim.core.log.model.GuardrailDecisionLogFilters;
 import io.gravitee.apim.core.log.model.MessageOperation;
 import io.gravitee.apim.core.plan.crud_service.PlanCrudService;
 import io.gravitee.apim.core.user.domain_service.UserContextLoader;
@@ -54,6 +57,7 @@ import io.gravitee.gamma.rest.core.observability.logs.model.ApiReference;
 import io.gravitee.gamma.rest.core.observability.logs.model.AuthzDecision;
 import io.gravitee.gamma.rest.core.observability.logs.model.EntrypointScope;
 import io.gravitee.gamma.rest.core.observability.logs.model.FailureOrigin;
+import io.gravitee.gamma.rest.core.observability.logs.model.GuardrailDecision;
 import io.gravitee.gamma.rest.core.observability.logs.model.LogEntry;
 import io.gravitee.gamma.rest.core.observability.logs.model.LogsSearchQuery;
 import io.gravitee.gamma.rest.core.observability.logs.model.MessageLogsPage;
@@ -65,6 +69,7 @@ import io.gravitee.rest.api.model.v4.log.SearchLogsResponse;
 import io.gravitee.rest.api.model.v4.log.connection.BaseConnectionLog;
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -95,6 +100,9 @@ class ObservabilityLogsDataPortAdapterTest {
 
     @Mock
     private AuthzDecisionLogsCrudService authzDecisionLogsCrudService;
+
+    @Mock
+    private GuardrailDecisionLogsCrudService guardrailDecisionLogsCrudService;
 
     @Mock
     private AnalyticsQueryService analyticsQueryService;
@@ -128,6 +136,7 @@ class ObservabilityLogsDataPortAdapterTest {
             aggregatedMessageLogCrudService,
             connectionLogsCrudService,
             authzDecisionLogsCrudService,
+            guardrailDecisionLogsCrudService,
             analyticsQueryService,
             userContextLoader,
             planCrudService,
@@ -135,7 +144,8 @@ class ObservabilityLogsDataPortAdapterTest {
             instanceQueryService,
             apiProductQueryService,
             apiCrudService,
-            new AdditionalMetricGrammarPortAdapter()
+            new AdditionalMetricGrammarPortAdapter(),
+            organizationId -> false
         );
     }
 
@@ -740,6 +750,22 @@ class ObservabilityLogsDataPortAdapterTest {
         }
 
         @Test
+        void should_carry_a_custom_condition_by_its_custom_name() {
+            stubEmptySearchResult();
+            var query = queryWith(
+                new FilterCondition("custom.fraud-tier", FilterOperator.IN, List.of("high", "medium")),
+                new FilterCondition("custom.merchant-id", FilterOperator.EQ, List.of("m-42"))
+            );
+
+            adapter.searchLogs(ORG, ENV, query);
+
+            assertThat(captureSearchFilters().additionalMetrics()).containsExactly(
+                new AdditionalMetricCondition("custom.fraud-tier", AdditionalMetricCondition.Operator.IN, List.of("high", "medium")),
+                new AdditionalMetricCondition("custom.merchant-id", AdditionalMetricCondition.Operator.EQ, List.of("m-42"))
+            );
+        }
+
+        @Test
         void should_keep_them_next_to_the_built_in_filters() {
             stubEmptySearchResult();
             var query = queryWith(
@@ -930,6 +956,94 @@ class ObservabilityLogsDataPortAdapterTest {
             assertThatThrownBy(() -> adapter.searchLogs(ORG, ENV, query))
                 .isInstanceOf(UnsupportedObservabilityFilterException.class)
                 .hasMessageContaining("ENTRYPOINT");
+        }
+    }
+
+    @Nested
+    class EndUser {
+
+        private static final String END_USER = "idp-subject-42";
+
+        @Test
+        void should_serve_the_end_user_on_log_rows_once_the_organization_displays_it() {
+            givenALogRowOfEndUser();
+
+            var row = adapterDisplayingTheEndUser().searchLogs(ORG, ENV, queryWith()).data().getFirst();
+
+            assertThat(row.user()).isEqualTo(END_USER);
+        }
+
+        @Test
+        void should_leave_the_end_user_off_log_rows_while_the_organization_does_not_display_it() {
+            givenALogRowOfEndUser();
+
+            var row = adapter.searchLogs(ORG, ENV, queryWith()).data().getFirst();
+
+            assertThat(row.user()).isNull();
+        }
+
+        @Test
+        void should_serve_the_end_user_on_the_log_detail_once_the_organization_displays_it() {
+            givenADetailOfEndUser();
+
+            var detail = adapterDisplayingTheEndUser().getLogDetail(ORG, ENV, "api-1", "req-1").orElseThrow();
+
+            assertThat(detail.user()).isEqualTo(END_USER);
+        }
+
+        @Test
+        void should_leave_the_end_user_off_the_log_detail_while_the_organization_does_not_display_it() {
+            givenADetailOfEndUser();
+
+            var detail = adapter.getLogDetail(ORG, ENV, "api-1", "req-1").orElseThrow();
+
+            assertThat(detail.user()).isNull();
+        }
+
+        @Test
+        void should_translate_an_end_user_condition_into_the_users_of_the_search() {
+            stubEmptySearchResult();
+            var query = queryWith(new FilterCondition("USER", FilterOperator.IN, List.of(END_USER, "idp-subject-7")));
+
+            adapterDisplayingTheEndUser().searchLogs(ORG, ENV, query);
+
+            assertThat(captureSearchFilters().users()).containsExactlyInAnyOrder(END_USER, "idp-subject-7");
+        }
+
+        private void givenALogRowOfEndUser() {
+            when(connectionLogsCrudService.searchApiConnectionLogs(any(), any(SearchLogsFilters.class), any(), any())).thenReturn(
+                new SearchLogsResponse<>(1, List.of(BaseConnectionLog.builder().apiId("api-1").user(END_USER).build()))
+            );
+        }
+
+        private void givenADetailOfEndUser() {
+            when(analyticsQueryService.findApiMetricsDetail(any(), eq("api-1"), eq("req-1"))).thenReturn(
+                Optional.of(
+                    io.gravitee.rest.api.model.v4.analytics.ApiMetricsDetail.builder()
+                        .apiId("api-1")
+                        .requestId("req-1")
+                        .user(END_USER)
+                        .build()
+                )
+            );
+        }
+
+        private ObservabilityLogsDataPortAdapter adapterDisplayingTheEndUser() {
+            return new ObservabilityLogsDataPortAdapter(
+                aggregatedMessageLogCrudService,
+                connectionLogsCrudService,
+                authzDecisionLogsCrudService,
+                guardrailDecisionLogsCrudService,
+                analyticsQueryService,
+                userContextLoader,
+                planCrudService,
+                applicationCrudService,
+                instanceQueryService,
+                apiProductQueryService,
+                apiCrudService,
+                new AdditionalMetricGrammarPortAdapter(),
+                ORG::equals
+            );
         }
     }
 
@@ -1231,6 +1345,7 @@ class ObservabilityLogsDataPortAdapterTest {
                             .batchSize(2)
                             .durationNanos(4_200L)
                             .errorType("TimeoutException")
+                            .additionalMetrics(Map.of("json_authz_request", "{\"context\":{}}"))
                             .build()
                     )
                 )
@@ -1268,7 +1383,7 @@ class ObservabilityLogsDataPortAdapterTest {
                         .errorType("TimeoutException")
                         .build()
                 );
-            assertThat(entry.additionalMetrics()).isNull();
+            assertThat(entry.additionalMetrics()).containsExactlyEntriesOf(Map.of("json_authz_request", "{\"context\":{}}"));
             verifyNoInteractions(connectionLogsCrudService);
         }
 
@@ -1285,6 +1400,7 @@ class ObservabilityLogsDataPortAdapterTest {
             assertThat(entry.authz().decision()).isNull();
             assertThat(entry.authz().subjectId()).isNull();
             assertThat(entry.authz().batchIndex()).isNull();
+            assertThat(entry.additionalMetrics()).isEmpty();
         }
 
         @Test
@@ -1450,6 +1566,153 @@ class ObservabilityLogsDataPortAdapterTest {
     }
 
     @Nested
+    class GuardrailDecisions {
+
+        @Test
+        void should_read_guardrail_decisions_instead_of_connection_logs_or_authz_decisions() {
+            when(guardrailDecisionLogsCrudService.searchDecisionLogs(any(), any(), any())).thenReturn(
+                new SearchLogsResponse<>(
+                    3,
+                    List.of(
+                        GuardrailDecisionLog.builder()
+                            .eventId("evt-1")
+                            .timestamp(1_000L)
+                            .apiId("api-1")
+                            .requestId("req-1")
+                            .guardrailId("guardrail-a")
+                            .revision("3")
+                            .checkpoint("response.llm-proxy")
+                            .outcome("TRANSFORM")
+                            .enforced("TRANSFORM")
+                            .transformationType("REDACT")
+                            .verdict("REDACT")
+                            .steps(List.of(new GuardrailDecisionLog.Step("Redact PII", "REDACT", "1 passage")))
+                            .findings(
+                                List.of(new GuardrailDecisionLog.Finding("Redact PII", "EMAIL", "$.messages[0].content", "TRANSFORM"))
+                            )
+                            .durationNanos(4_200L)
+                            .build()
+                    )
+                )
+            );
+
+            var page = adapter.searchLogs(ORG, ENV, guardrailQueryWith());
+
+            assertThat(page.totalCount()).isEqualTo(3);
+            var entry = page.data().getFirst();
+            assertThat(entry.apiId()).isEqualTo("api-1");
+            assertThat(entry.apiName()).isEqualTo("API 1");
+            assertThat(entry.apiType()).isEqualTo("LLM");
+            assertThat(entry.timestamp()).isEqualTo(Instant.ofEpochMilli(1_000L));
+            assertThat(entry.requestId()).isEqualTo("req-1");
+            assertThat(entry.authz()).isNull();
+            assertThat(entry.guardrail()).isEqualTo(
+                GuardrailDecision.builder()
+                    .eventId("evt-1")
+                    .guardrailId("guardrail-a")
+                    .revision("3")
+                    .checkpoint("response.llm-proxy")
+                    .outcome("TRANSFORM")
+                    .enforced("TRANSFORM")
+                    .transformationType("REDACT")
+                    .verdict("REDACT")
+                    .steps(List.of(new GuardrailDecision.Step("Redact PII", "REDACT", "1 passage")))
+                    .findings(List.of(new GuardrailDecision.Finding("Redact PII", "EMAIL", "$.messages[0].content", "TRANSFORM")))
+                    .durationNanos(4_200L)
+                    .build()
+            );
+            verifyNoInteractions(connectionLogsCrudService, authzDecisionLogsCrudService);
+        }
+
+        @Test
+        void should_carry_the_api_scope_the_time_range_and_the_guardrail_into_the_search() {
+            when(guardrailDecisionLogsCrudService.searchDecisionLogs(any(), any(), any())).thenReturn(
+                new SearchLogsResponse<>(0, List.of())
+            );
+
+            adapter.searchLogs(
+                ORG,
+                ENV,
+                guardrailQueryWith(
+                    new FilterCondition("GUARDRAIL", FilterOperator.IN, List.of("guardrail-a", "guardrail-b")),
+                    new FilterCondition("GUARDRAIL_OUTCOME", FilterOperator.EQ, List.of("DENY"))
+                )
+            );
+
+            var captor = ArgumentCaptor.forClass(GuardrailDecisionLogFilters.class);
+            verify(guardrailDecisionLogsCrudService).searchDecisionLogs(any(), captor.capture(), any());
+            var filters = captor.getValue();
+            assertThat(filters.apiIds()).containsExactly("api-1");
+            assertThat(filters.from()).isEqualTo(1_000L);
+            assertThat(filters.to()).isEqualTo(2_000L);
+            assertThat(filters.guardrailIds()).containsExactly("guardrail-a", "guardrail-b");
+            assertThat(filters.outcomes()).containsExactly("DENY");
+        }
+
+        @Test
+        void should_search_the_text_and_the_apis_the_use_case_matched_on_it() {
+            when(guardrailDecisionLogsCrudService.searchDecisionLogs(any(), any(), any())).thenReturn(
+                new SearchLogsResponse<>(0, List.of())
+            );
+
+            adapter.searchLogs(
+                ORG,
+                ENV,
+                LogsSearchQuery.builder()
+                    .apiIds(Set.of("api-1", "api-2", "api-3"))
+                    .apisById(
+                        Map.of(
+                            "api-1",
+                            new ApiReference("Support Assistant", "LLM"),
+                            "api-2",
+                            new ApiReference("Sales ASSISTANT", "LLM"),
+                            "api-3",
+                            new ApiReference("Billing", "LLM")
+                        )
+                    )
+                    .conditions(List.of(new FilterCondition("GUARDRAIL_SEARCH", FilterOperator.CONTAINS, List.of("assistant"))))
+                    .textApiIds(Set.of("api-1", "api-2"))
+                    .page(1)
+                    .perPage(20)
+                    .recordType(RecordType.GUARDRAIL_DECISION)
+                    .build()
+            );
+
+            var captor = ArgumentCaptor.forClass(GuardrailDecisionLogFilters.class);
+            verify(guardrailDecisionLogsCrudService).searchDecisionLogs(any(), captor.capture(), any());
+            assertThat(captor.getValue().text()).isEqualTo("assistant");
+            assertThat(captor.getValue().textApiIds()).containsExactlyInAnyOrder("api-1", "api-2");
+        }
+
+        @Test
+        void should_search_no_text_when_none_is_asked() {
+            when(guardrailDecisionLogsCrudService.searchDecisionLogs(any(), any(), any())).thenReturn(
+                new SearchLogsResponse<>(0, List.of())
+            );
+
+            adapter.searchLogs(ORG, ENV, guardrailQueryWith());
+
+            var captor = ArgumentCaptor.forClass(GuardrailDecisionLogFilters.class);
+            verify(guardrailDecisionLogsCrudService).searchDecisionLogs(any(), captor.capture(), any());
+            assertThat(captor.getValue().text()).isNull();
+            assertThat(captor.getValue().textApiIds()).isEmpty();
+        }
+
+        private LogsSearchQuery guardrailQueryWith(FilterCondition... conditions) {
+            return LogsSearchQuery.builder()
+                .apiIds(Set.of("api-1"))
+                .apisById(Map.of("api-1", new ApiReference("API 1", "LLM")))
+                .conditions(List.of(conditions))
+                .from(1_000L)
+                .to(2_000L)
+                .page(1)
+                .perPage(20)
+                .recordType(RecordType.GUARDRAIL_DECISION)
+                .build();
+        }
+    }
+
+    @Nested
     class SearchMessages {
 
         @Test
@@ -1511,6 +1774,115 @@ class ObservabilityLogsDataPortAdapterTest {
 
             assertThat(page.data()).isEmpty();
             assertThat(page.totalCount()).isEqualTo(30);
+        }
+    }
+
+    /** Custom metrics travel on their own map, apart from the additional metrics, and the map is never absent. */
+    @Nested
+    class CustomMetrics {
+
+        private static final Map<String, String> CUSTOM = Map.of("customer.tier", "gold", "region", "eu-west");
+
+        @Test
+        void should_carry_them_onto_the_log_row_apart_from_the_additional_metrics() {
+            when(connectionLogsCrudService.searchApiConnectionLogs(any(), any(SearchLogsFilters.class), any(), any())).thenReturn(
+                new SearchLogsResponse<>(
+                    1,
+                    List.of(
+                        BaseConnectionLog.builder()
+                            .apiId("api-1")
+                            .customMetrics(CUSTOM)
+                            .additionalMetrics(Map.of("keyword_fraud-check_tier", "high"))
+                            .build()
+                    )
+                )
+            );
+
+            var row = adapter.searchLogs(ORG, ENV, queryWith()).data().getFirst();
+
+            assertThat(row.customMetrics()).containsExactlyInAnyOrderEntriesOf(CUSTOM);
+            assertThat(row.additionalMetrics()).containsExactly(Map.entry("keyword_fraud-check_tier", "high"));
+        }
+
+        @Test
+        void should_keep_them_in_document_order() {
+            var names = List.of("zone", "order.channel", "apple", "mid", "beta", "kilo", "alpha", "yankee", "delta", "echo");
+            var inDocumentOrder = new LinkedHashMap<String, String>();
+            names.forEach(name -> inDocumentOrder.put(name, "v"));
+            when(connectionLogsCrudService.searchApiConnectionLogs(any(), any(SearchLogsFilters.class), any(), any())).thenReturn(
+                new SearchLogsResponse<>(1, List.of(BaseConnectionLog.builder().apiId("api-1").customMetrics(inDocumentOrder).build()))
+            );
+
+            var row = adapter.searchLogs(ORG, ENV, queryWith()).data().getFirst();
+
+            assertThat(row.customMetrics().keySet()).containsExactlyElementsOf(names);
+        }
+
+        @Test
+        void should_answer_an_empty_map_on_a_row_without_any() {
+            when(connectionLogsCrudService.searchApiConnectionLogs(any(), any(SearchLogsFilters.class), any(), any())).thenReturn(
+                new SearchLogsResponse<>(1, List.of(BaseConnectionLog.builder().apiId("api-1").build()))
+            );
+
+            var row = adapter.searchLogs(ORG, ENV, queryWith()).data().getFirst();
+
+            assertThat(row.customMetrics()).isNotNull().isEmpty();
+        }
+
+        @Test
+        void should_answer_an_empty_map_on_an_authorization_decision_row() {
+            when(authzDecisionLogsCrudService.searchDecisionLogs(any(), any(), any())).thenReturn(
+                new SearchLogsResponse<>(1, List.of(AuthzDecisionLog.builder().eventId("evt-1").apiId("api-1").build()))
+            );
+            var query = LogsSearchQuery.builder()
+                .apiIds(Set.of("api-1"))
+                .apisById(Map.of("api-1", new ApiReference("API 1", "HTTP_PROXY")))
+                .conditions(List.of())
+                .page(1)
+                .perPage(20)
+                .recordType(RecordType.AUTHZ_DECISION)
+                .build();
+
+            var row = adapter.searchLogs(ORG, ENV, query).data().getFirst();
+
+            assertThat(row.customMetrics()).isNotNull().isEmpty();
+        }
+
+        @Test
+        void should_carry_them_onto_the_log_detail_apart_from_the_additional_metrics() {
+            when(apiCrudService.findById("api-1")).thenReturn(Optional.empty());
+            when(connectionLogsCrudService.searchApiConnectionLog(any(), any(), any())).thenReturn(Optional.empty());
+            when(analyticsQueryService.findApiMetricsDetail(any(), eq("api-1"), eq("req-1"))).thenReturn(
+                Optional.of(
+                    io.gravitee.rest.api.model.v4.analytics.ApiMetricsDetail.builder()
+                        .apiId("api-1")
+                        .requestId("req-1")
+                        .customMetrics(CUSTOM)
+                        .additionalMetrics(Map.of("keyword_fraud-check_tier", "high"))
+                        .build()
+                )
+            );
+
+            var detail = adapter.getLogDetail(ORG, ENV, "api-1", "req-1").orElseThrow();
+
+            assertThat(detail.customMetrics()).containsExactlyInAnyOrderEntriesOf(CUSTOM);
+            assertThat(detail.additionalMetrics()).containsExactly(Map.entry("keyword_fraud-check_tier", "high"));
+        }
+
+        @Test
+        void should_answer_empty_maps_on_a_detail_found_in_the_connection_log_only() {
+            when(apiCrudService.findById("api-1")).thenReturn(Optional.empty());
+            when(analyticsQueryService.findApiMetricsDetail(any(), eq("api-1"), eq("req-1"))).thenReturn(Optional.empty());
+            when(connectionLogsCrudService.searchApiConnectionLog(any(), any(), any())).thenReturn(
+                Optional.of(
+                    io.gravitee.rest.api.model.v4.log.connection.ConnectionLogDetail.builder().apiId("api-1").requestId("req-1").build()
+                )
+            );
+
+            var detail = adapter.getLogDetail(ORG, ENV, "api-1", "req-1").orElseThrow();
+
+            assertThat(detail.customMetrics()).isNotNull().isEmpty();
+            assertThat(detail.additionalMetrics()).isNotNull().isEmpty();
         }
     }
 }

@@ -15,6 +15,7 @@
  */
 package io.gravitee.rest.api.service.common;
 
+import static io.gravitee.rest.api.model.permissions.ApiPermission.REVIEWS;
 import static io.gravitee.rest.api.model.permissions.RolePermissionAction.*;
 import static io.gravitee.rest.api.model.permissions.RoleScope.*;
 import static java.util.stream.Collectors.toMap;
@@ -31,9 +32,16 @@ import io.gravitee.rest.api.model.permissions.EnvironmentPermission;
 import io.gravitee.rest.api.model.permissions.ExplorerPermission;
 import io.gravitee.rest.api.model.permissions.IntegrationPermission;
 import io.gravitee.rest.api.model.permissions.OrganizationPermission;
+import io.gravitee.rest.api.model.permissions.Permission;
 import java.util.Arrays;
 
 public interface DefaultRoleEntityDefinition {
+    static Permission[] apiPrimaryOwnerPermissions() {
+        return Arrays.stream(ApiPermission.values())
+            .filter(permission -> permission != REVIEWS)
+            .toArray(Permission[]::new);
+    }
+
     NewRoleEntity DEFAULT_ROLE_ORGANIZATION_USER = new NewRoleEntity(
         "USER",
         "Default Organization Role. Created by Gravitee.io.",
@@ -62,7 +70,7 @@ public interface DefaultRoleEntityDefinition {
                 EnvironmentPermission.SHARED_POLICY_GROUP.getName(),
                 new char[] { CREATE.getId(), READ.getId(), UPDATE.getId(), DELETE.getId() }
             )
-            .put(EnvironmentPermission.GUARDIAN.getName(), new char[] { CREATE.getId(), READ.getId(), UPDATE.getId(), DELETE.getId() })
+            .put(EnvironmentPermission.GUARDRAIL.getName(), new char[] { CREATE.getId(), READ.getId(), UPDATE.getId(), DELETE.getId() })
             .put(EnvironmentPermission.CREDENTIAL.getName(), new char[] { CREATE.getId(), READ.getId(), UPDATE.getId(), DELETE.getId() })
             .put(EnvironmentPermission.TAG.getName(), new char[] { READ.getId() })
             .put(EnvironmentPermission.GROUP.getName(), new char[] { READ.getId() })
@@ -193,6 +201,7 @@ public interface DefaultRoleEntityDefinition {
             .put(ApiPermission.LOG.getName(), new char[] { CREATE.getId(), READ.getId(), UPDATE.getId(), DELETE.getId() })
             .put(ApiPermission.NATIVE_LOG.getName(), new char[] { READ.getId() })
             .put(ApiPermission.NATIVE_ANALYTICS.getName(), new char[] { READ.getId() })
+            .put(ApiPermission.LIVE_SESSION.getName(), new char[] { CREATE.getId(), READ.getId(), UPDATE.getId(), DELETE.getId() })
             .put(ApiPermission.DOCUMENTATION.getName(), new char[] { CREATE.getId(), READ.getId(), UPDATE.getId(), DELETE.getId() })
             .put(ApiPermission.AUDIT.getName(), new char[] { CREATE.getId(), READ.getId(), UPDATE.getId(), DELETE.getId() })
             .put(ApiPermission.RATING.getName(), new char[] { CREATE.getId(), READ.getId(), UPDATE.getId(), DELETE.getId() })

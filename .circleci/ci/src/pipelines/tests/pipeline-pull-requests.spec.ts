@@ -59,6 +59,7 @@ describe('Pull requests workflow tests', () => {
         graviteeioVersion: '',
         isDryRun: false,
         // 4.1.x is one of the two newest lines in the first fixture, and the third in the other.
+        releasedTags: expectedFileName === 'pull-requests-4-1-x-outdated.yml' ? ['4.3.0', '4.2.0', '4.1.0'] : ['4.1.0', '4.0.0'],
         supportBranches: expectedFileName === 'pull-requests-4-1-x-outdated.yml' ? ['4.3.x', '4.2.x', '4.1.x'] : ['4.1.x', '4.0.x'],
       });
 
@@ -66,4 +67,44 @@ describe('Pull requests workflow tests', () => {
       expect(result.stringify()).toStrictEqual(expected);
     },
   );
+
+  describe('NextGen environment deployment', () => {
+    const generatedFor = (branch: string, supportBranches: string[]) =>
+      generatePullRequestsConfig({
+        action: 'pull_requests',
+        apimVersionPath: './src/pipelines/tests/resources/common/pom.xml',
+        baseBranch: branch,
+        branch,
+        sha1: '784ff35ca',
+        changedFiles: ['pom.xml'],
+        buildNum: '1234',
+        buildId: '1234',
+        graviteeioVersion: '',
+        isDryRun: false,
+        releasedTags: [],
+        supportBranches,
+      }).stringify();
+
+    it('should deploy the newest support line on the support control plane', () => {
+      const generated = generatedFor('4.14.x', ['4.14.x', '4.13.x']);
+
+      expect(generated).toContain('name: Deploy on NextGen Integration environment');
+      expect(generated).toContain('controlplane-607284.json');
+      expect(generated).toContain('.appVersion = \\"4.14.x-784ff35\\"');
+      expect(generated).not.toContain('controlplane-5fa78f.json');
+    });
+
+    it('should hand the support control plane over to a newly cut line', () => {
+      const generated = generatedFor('4.15.x', ['4.15.x', '4.14.x', '4.13.x']);
+
+      expect(generated).toContain('controlplane-607284.json');
+      expect(generated).toContain('.appVersion = \\"4.15.x-784ff35\\"');
+    });
+
+    it('should stop deploying a support line once a newer one is cut', () => {
+      const generated = generatedFor('4.14.x', ['4.15.x', '4.14.x', '4.13.x']);
+
+      expect(generated).not.toContain('Deploy on NextGen Integration environment');
+    });
+  });
 });

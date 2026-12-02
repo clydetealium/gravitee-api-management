@@ -26,13 +26,13 @@ tags:
       description: |
           The installed policy plugins and the flows they can run in. Every operation requires the
           `ORGANIZATION_POLICIES` permission with the `READ` action on the organization of the path,
-          and the `apim-guardians` license feature.
+          and the `gamma-aim-guardrails` license feature.
     - name: Resources
       description: |
-          The installed resource plugins. Every one listed as `deployed` is a type a Guardian resource
-          may be of: the catalog is not narrowed to the types a guardrail is known to use. Every operation
+          The installed resource plugins. Every one listed as `deployed` is a type a Guardrail resource
+          may be of: the catalog is not narrowed to the types a guardrail policy is known to use. Every operation
           requires the `ORGANIZATION_POLICIES` permission with the `READ` action on the organization
-          of the path, and the `apim-guardians` license feature.
+          of the path, and the `gamma-aim-guardrails` license feature.
 
 paths:
     /organizations/{orgId}/plugins/policies:
@@ -168,10 +168,10 @@ paths:
             summary: List the installed resource types
             description: |
                 Every resource plugin the node installed, sorted by name whatever its case, then by id —
-                all of them, whether or not a guardrail uses that kind of resource. A plugin the node
+                all of them, whether or not a guardrail policy uses that kind of resource. A plugin the node
                 did not deploy, or that the license of the organization does not cover, is listed with
                 `deployed: false` rather than left out. A resource
-                declares no flow and no phase — it is a connection or a model a guardrail uses, not a
+                declares no flow and no phase — it is a connection or a model a guardrail policy uses, not a
                 step that runs — so there is nothing to filter on.
             operationId: listResources
             responses:
@@ -306,7 +306,7 @@ components:
         Forbidden:
             description: |
                 The caller lacks the `ORGANIZATION_POLICIES` permission with the `READ` action, or the license
-                does not enable the `apim-guardians` feature.
+                does not enable the `gamma-aim-guardrails` feature.
             content:
                 application/json:
                     schema:
@@ -335,7 +335,7 @@ components:
                 - mcp-proxy
                 - llm-proxy
                 - a2a-proxy
-                - guardian
+                - guardrail
 
         ResourcePlugin:
             type: object
@@ -345,7 +345,7 @@ components:
             properties:
                 id:
                     type: string
-                    description: The id its manifest declares, and the value a Guardian resource stores as its type.
+                    description: The id its manifest declares, and the value a Guardrail resource stores as its type.
                 name:
                     type: string
                 description:
@@ -365,7 +365,7 @@ components:
                     description: |
                         Deployed on the node *and* enabled by the organization's license. A type the license
                         does not cover is still listed, so a screen can say why it cannot be picked; a
-                        Guardian holding an enabled resource of such a type is refused.
+                        Guardrail holding an enabled resource of such a type is refused.
             required:
                 - id
                 - deployed
@@ -400,6 +400,12 @@ components:
                     description: The license feature the plugin requires.
                 deployed:
                     type: boolean
+                guardrailPolicy:
+                    type: boolean
+                    description: |
+                        Whether the policy is a guardrail policy. A Guardrail deploys only when at least one
+                        of its enabled steps runs a guardrail policy: a policy declaring the `guardrail` flow
+                        can run in a Guardrail without being one.
                 flow:
                     type: object
                     description: |
@@ -416,17 +422,19 @@ components:
             required:
                 - id
                 - deployed
+                - guardrailPolicy
                 - flow
             example:
-                id: guardrail-rule
-                name: Guardrail rule
+                id: guardrail-llm-rule
+                name: Guardrail - Rule
                 category: guardrail
-                version: 1.0.0
-                feature: apim-guardian-policy-rule
+                version: 1.0.0-alpha.10
+                feature: gamma-aim-guardrails-policy-llm-rule
                 deployed: true
+                guardrailPolicy: true
                 flow:
                     llm-proxy: [REQUEST, RESPONSE]
-                    guardian: [REQUEST, RESPONSE]
+                    guardrail: [REQUEST, RESPONSE]
 
         Error:
             type: object
@@ -442,5 +450,5 @@ components:
                 - message
                 - http_status
             example:
-                message: "Invalid flow. Expected one of [http-proxy, http-message, native-kafka, mcp-proxy, llm-proxy, a2a-proxy, guardian]."
+                message: "Invalid flow. Expected one of [http-proxy, http-message, native-kafka, mcp-proxy, llm-proxy, a2a-proxy, guardrail]."
                 http_status: 400

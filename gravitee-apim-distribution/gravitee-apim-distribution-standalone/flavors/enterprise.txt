@@ -69,6 +69,8 @@ gravitee-resource-ai-vector-store-redis
 gravitee-resource-ai-vector-store-aws-s3
 gravitee-resource-ai-model-text-embedding
 gravitee-resource-ai-model-token-classification
+gravitee-resource-ai-model-decision-remote
+gravitee-resource-ai-model-token-classification-remote
 gravitee-resource-schema-registry-confluent
 gravitee-resource-schema-registry-embedded
 
@@ -103,9 +105,14 @@ gravitee-policy-ai-routing
 gravitee-policy-ai-token-compression
 gravitee-policy-pii-filtering
 gravitee-policy-native-ipfiltering
-gravitee-policy-guardrail-rule
+gravitee-policy-guardrail-llm-rule
+gravitee-policy-guardrail-llm-decision-binary
+gravitee-policy-guardrail-llm-decision-scoring
+gravitee-policy-guardrail-llm-http-evaluator
+gravitee-policy-guardrail-llm-pii-redaction
 gravitee-policy-human-approval
 gravitee-policy-authz-pep
+gravitee-policy-authz-list-filter
 gravitee-policy-authz-pdp-authzen
 
 # Reactors
@@ -116,7 +123,7 @@ gravitee-reactor-llm-proxy
 gravitee-reactor-a2a-proxy
 gravitee-reactor-authz
 gravitee-reactor-edge
-gravitee-reactor-guardian
+gravitee-reactor-guardrail
 
 # Repositories
 gravitee-apim-repository-bridge-http-server

@@ -417,6 +417,8 @@ Gateway API Docker images tag.
 {{- define "gateway.dockerTag" -}}
 {{- if .Values.gateway.image.tag -}}
 {{- .Values.gateway.image.tag -}}
+{{- else if hasKey .Values.gateway.image "tagSuffix" -}}
+{{- printf "%s%s" .Chart.AppVersion (.Values.gateway.image.tagSuffix | default "") -}}
 {{- else -}}
 {{- printf "%s-debian" .Chart.AppVersion -}}
 {{- end -}}
@@ -486,6 +488,8 @@ Management API Docker images tag.
 {{- define "api.dockerTag" -}}
 {{- if .Values.api.image.tag -}}
 {{- .Values.api.image.tag -}}
+{{- else if hasKey .Values.api.image "tagSuffix" -}}
+{{- printf "%s%s" .Chart.AppVersion (.Values.api.image.tagSuffix | default "") -}}
 {{- else -}}
 {{- printf "%s-debian" .Chart.AppVersion -}}
 {{- end -}}
@@ -590,5 +594,32 @@ Usage:
 {{- print .Values.installation.type | default "standalone" -}}
 {{ else}}
 {{- print "standalone" -}}
+{{- end }}
+{{- end }}
+
+{{/*
+Certificate verification settings of an Elasticsearch client, from its ssl values: trustAll and the truststore.
+Renders nothing when neither is set. trustAll is rendered whenever the key is present, so false is kept.
+Usage:
+{{ include "elasticsearch.ssl.trust" .Values.es.ssl }}
+*/}}
+{{- define "elasticsearch.ssl.trust" -}}
+{{- $ssl := . | default dict -}}
+{{- if hasKey $ssl "trustAll" }}
+trustAll: {{ $ssl.trustAll }}
+{{- end }}
+{{- with $ssl.truststore }}
+{{- if or .type .path }}
+truststore:
+  {{- with .type }}
+  type: {{ . }}
+  {{- end }}
+  {{- with .path }}
+  path: {{ . }}
+  {{- end }}
+  {{- with .password }}
+  password: {{ . | quote }}
+  {{- end }}
+{{- end }}
 {{- end }}
 {{- end }}

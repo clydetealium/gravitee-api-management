@@ -15,7 +15,8 @@
  */
 import { CdkTrapFocus } from '@angular/cdk/a11y';
 import { AsyncPipe } from '@angular/common';
-import { Component, computed, inject, input, signal } from '@angular/core';
+import { HttpErrorResponse } from '@angular/common/http';
+import { Component, computed, inject, input, signal, viewChild } from '@angular/core';
 import { rxResource, toObservable, toSignal } from '@angular/core/rxjs-interop';
 import { MatButtonModule } from '@angular/material/button';
 import { MatIconModule } from '@angular/material/icon';
@@ -90,6 +91,7 @@ export class DocumentationFolderComponent {
 
   documentationActionContext = signal<DocumentationActionContext>({ apiId: null, subscriptionTarget: null });
   mcpDrawerOpen = signal(false);
+  private readonly sidenavLayout = viewChild(SidenavLayoutComponent);
 
   navId$ = toObservable(this.navItem).pipe(
     map(({ id }) => id),
@@ -131,6 +133,8 @@ export class DocumentationFolderComponent {
       debounceTime(0), // merge simultaneous change of navId and selectedId
       withLatestFrom(this.navId$, this.selectedId$),
       switchMap(([changedData, navId, selectedId]) => {
+        // The content scrolls inside the layout, not the window, so the router's scroll reset never reaches it.
+        this.sidenavLayout()?.scrollContentToTop();
         switch (changedData) {
           case NavParamsChange.NAV_ID:
             this.folderLoading.set(true);
@@ -148,7 +152,10 @@ export class DocumentationFolderComponent {
             return of(this.folderData());
         }
       }),
-      catchError(() => of({ children: [], selectedPageContent: null })),
+      catchError((error: unknown) => {
+        this.router.navigate([error instanceof HttpErrorResponse && error.status === 404 ? '/404' : '/503']);
+        return of({ children: [], selectedPageContent: null });
+      }),
     );
   }
 

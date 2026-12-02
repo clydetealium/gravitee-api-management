@@ -14,11 +14,12 @@
  * limitations under the License.
  */
 import { TestbedHarnessEnvironment } from '@angular/cdk/testing/testbed';
+import { HttpErrorResponse } from '@angular/common/http';
 import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { MatIconTestingModule } from '@angular/material/icon/testing';
 import { ActivatedRoute, Router } from '@angular/router';
-import { BehaviorSubject, Subject } from 'rxjs';
+import { BehaviorSubject, Subject, throwError } from 'rxjs';
 import { of } from 'rxjs/internal/observable/of';
 
 import { DocumentationFolderComponent } from './documentation-folder.component';
@@ -60,6 +61,8 @@ describe('DocumentationFolderComponent', () => {
       content: string;
       isAuthenticated: boolean;
       apiHasMcp: boolean;
+      navigationStatus: number;
+      contentStatus: number;
     }> = {
       queryParams: { selectedId: 'p1' },
       items: MOCK_CHILDREN,
@@ -77,8 +80,20 @@ describe('DocumentationFolderComponent', () => {
     } as unknown as jest.Mocked<Router>;
 
     navigationServiceSpy = {
-      getNavigationItems: jest.fn().mockReturnValue(of(params.items ?? ([] as unknown as PortalNavigationItem[]))),
-      getNavigationItemContent: jest.fn().mockReturnValue(of({ content: params.content!, type: 'GRAVITEE_MARKDOWN' })),
+      getNavigationItems: jest
+        .fn()
+        .mockReturnValue(
+          params.navigationStatus
+            ? throwError(() => new HttpErrorResponse({ status: params.navigationStatus }))
+            : of(params.items ?? ([] as unknown as PortalNavigationItem[])),
+        ),
+      getNavigationItemContent: jest
+        .fn()
+        .mockReturnValue(
+          params.contentStatus
+            ? throwError(() => new HttpErrorResponse({ status: params.contentStatus }))
+            : of({ content: params.content!, type: 'GRAVITEE_MARKDOWN' }),
+        ),
     } as unknown as PortalNavigationItemsService;
 
     const apiHasMcp = params.apiHasMcp === true;
@@ -141,6 +156,22 @@ describe('DocumentationFolderComponent', () => {
     harness = await TestbedHarnessEnvironment.harnessForFixture(fixture, DocumentationFolderComponentHarness);
     return itemsSubject;
   };
+
+  it.each([
+    [404, '/404'],
+    [500, '/503'],
+  ])('should show an error page for folder HTTP %s', async (status, path) => {
+    await init({ navigationStatus: status, queryParams: { selectedId: 'p1' } });
+    expect(routerSpy.navigate).toHaveBeenCalledWith([path]);
+  });
+
+  it.each([
+    [404, '/404'],
+    [500, '/503'],
+  ])('should show an error page for selected content HTTP %s', async (status, path) => {
+    await init({ contentStatus: status, items: MOCK_CHILDREN, queryParams: { selectedId: 'p1' } });
+    expect(routerSpy.navigate).toHaveBeenCalledWith([path]);
+  });
 
   describe('loading skeletons', () => {
     it('should show sidenav, main content and breadcrumb skeletons while folder navigation items load', async () => {
@@ -377,6 +408,57 @@ describe('DocumentationFolderComponent', () => {
 
       const breadcrumbs = await harness.getBreadcrumbs();
       expect(await breadcrumbs?.getText()).toEqual('Test item/Folder 1/Page 2');
+    });
+
+    it('should open the selected page at the top after the previous page was scrolled', async () => {
+      await init();
+      await harness.getTreeHarness();
+
+      const scrollContainer: HTMLElement = fixture.nativeElement.querySelector('.sidenav-layout__container__content');
+      // jsdom does not keep scroll offsets: give the container a writable one to observe the reset
+      Object.defineProperty(scrollContainer, 'scrollTop', { configurable: true, writable: true, value: 500 });
+
+      const tree = await harness.getTreeHarness();
+      await tree!.clickItemByTitle('Page 2');
+
+      expect(await (await harness.getBreadcrumbs())?.getText()).toEqual('Test item/Folder 1/Page 2');
+      expect(scrollContainer.scrollTop).toEqual(0);
+    });
+
+    it('should still land on the linked section of the selected page after the previous page was scrolled', async () => {
+      await init();
+      (routerSpy as unknown as { url: string }).url = '/documentation?selectedId=p2#deep-section';
+      await harness.getTreeHarness();
+
+      const scrollContainer: HTMLElement = fixture.nativeElement.querySelector('.sidenav-layout__container__content');
+      Object.defineProperty(scrollContainer, 'scrollTop', { configurable: true, writable: true, value: 500 });
+      // jsdom has no layout: scrolling the section into view moves the container to where a browser would put it
+      const containerScrollTopsWhenSectionScrolledIntoView: number[] = [];
+      const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+      Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+        configurable: true,
+        value: function (this: HTMLElement) {
+          if (this.id === 'deep-section') {
+            containerScrollTopsWhenSectionScrolledIntoView.push(scrollContainer.scrollTop);
+            scrollContainer.scrollTop = 900;
+          }
+        },
+      });
+
+      try {
+        navigationServiceSpy.getNavigationItemContent = jest
+          .fn()
+          .mockReturnValueOnce(of({ content: 'Intro\n\n<h2 id="deep-section">Deep section</h2>', type: 'GRAVITEE_MARKDOWN' }));
+        const tree = await harness.getTreeHarness();
+        await tree!.clickItemByTitle('Page 2');
+        await fixture.whenStable();
+
+        expect(await (await harness.getBreadcrumbs())?.getText()).toEqual('Test item/Folder 1/Page 2');
+        expect(containerScrollTopsWhenSectionScrolledIntoView).toEqual([0]);
+        expect(scrollContainer.scrollTop).toEqual(900);
+      } finally {
+        Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: originalScrollIntoView });
+      }
     });
   });
 

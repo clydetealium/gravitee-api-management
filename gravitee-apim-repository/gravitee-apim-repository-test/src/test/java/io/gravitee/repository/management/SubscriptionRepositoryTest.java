@@ -673,6 +673,22 @@ public class SubscriptionRepositoryTest extends AbstractManagementRepositoryTest
     }
 
     @Test
+    public void should_exclude_api_product_subscriptions_when_searching_by_api_reference_ids() throws TechnicalException {
+        List<Subscription> subscriptions = this.subscriptionRepository.search(
+            SubscriptionCriteria.builder()
+                .statuses(List.of("ACCEPTED", "PENDING", "PAUSED"))
+                .referenceType(SubscriptionReferenceType.API)
+                .referenceIds(List.of("api1"))
+                .applications(List.of("app1", "app4"))
+                .build()
+        );
+
+        Set<String> ids = subscriptions.stream().map(Subscription::getId).collect(Collectors.toSet());
+
+        assertEquals(Set.of("sub1", "sub-legacy-push"), ids);
+    }
+
+    @Test
     public void should_page_api_and_api_product_subscriptions_with_an_accurate_total() throws TechnicalException {
         SubscriptionCriteria criteria = SubscriptionCriteria.builder()
             .referenceTypes(Set.of(SubscriptionReferenceType.API, SubscriptionReferenceType.API_PRODUCT))
@@ -702,6 +718,44 @@ public class SubscriptionRepositoryTest extends AbstractManagementRepositoryTest
                 .noneMatch(secondPage.getContent().stream().map(Subscription::getId).toList()::contains),
             "Pages must not overlap"
         );
+    }
+
+    @Test
+    public void should_return_api_and_api_product_subscriptions_newest_first_when_no_sort_is_given() throws TechnicalException {
+        SubscriptionCriteria criteria = SubscriptionCriteria.builder()
+            .referenceTypes(Set.of(SubscriptionReferenceType.API, SubscriptionReferenceType.API_PRODUCT))
+            .applications(Set.of("app4"))
+            .build();
+
+        List<Subscription> subscriptions = subscriptionRepository.search(criteria);
+
+        assertEquals(
+            List.of("sub-legacy-push", "sub5", "sub8", "sub7", "sub6", "sub-api-product-1"),
+            subscriptions.stream().map(Subscription::getId).toList()
+        );
+    }
+
+    @Test
+    public void should_page_api_and_api_product_subscriptions_newest_first_when_no_sort_is_given() throws TechnicalException {
+        SubscriptionCriteria criteria = SubscriptionCriteria.builder()
+            .referenceTypes(Set.of(SubscriptionReferenceType.API, SubscriptionReferenceType.API_PRODUCT))
+            .applications(Set.of("app4"))
+            .build();
+
+        Page<Subscription> firstPage = subscriptionRepository.search(
+            criteria,
+            null,
+            new PageableBuilder().pageNumber(0).pageSize(4).build()
+        );
+        Page<Subscription> secondPage = subscriptionRepository.search(
+            criteria,
+            null,
+            new PageableBuilder().pageNumber(1).pageSize(4).build()
+        );
+
+        assertEquals(List.of("sub-legacy-push", "sub5", "sub8", "sub7"), firstPage.getContent().stream().map(Subscription::getId).toList());
+        assertEquals(List.of("sub6", "sub-api-product-1"), secondPage.getContent().stream().map(Subscription::getId).toList());
+        assertEquals(6, firstPage.getTotalElements());
     }
 
     @Test

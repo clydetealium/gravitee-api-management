@@ -22,7 +22,9 @@ import io.gravitee.apim.core.api.model.ApiFieldFilter;
 import io.gravitee.apim.core.api.model.ApiSearchCriteria;
 import io.gravitee.apim.core.api.model.Sortable;
 import io.gravitee.apim.core.api.query_service.ApiQueryService;
+import io.gravitee.apim.infra.adapter.ApiAdapter;
 import io.gravitee.common.data.domain.Page;
+import io.gravitee.definition.model.guardrail.GuardrailSteps;
 import io.gravitee.rest.api.model.common.Pageable;
 import io.gravitee.rest.api.model.context.OriginContext;
 import java.util.ArrayList;
@@ -73,7 +75,18 @@ public class ApiQueryServiceInMemory implements ApiQueryService, InMemoryAlterna
                     isNull(apiCriteria.getGroups()) ||
                     apiCriteria.getGroups().isEmpty() ||
                     (api.getGroups() != null && !Collections.disjoint(api.getGroups(), apiCriteria.getGroups()));
-                return (matchesIntegrationId && matchesApiId && matchesLifecycleState && matchesEnvironmentId && matchesGroups);
+                var matchesGuardrail =
+                    isNull(apiCriteria) ||
+                    isNull(apiCriteria.getGuardrail()) ||
+                    indexedGuardrailsOf(api).contains(apiCriteria.getGuardrail());
+                return (
+                    matchesIntegrationId &&
+                    matchesApiId &&
+                    matchesLifecycleState &&
+                    matchesEnvironmentId &&
+                    matchesGroups &&
+                    matchesGuardrail
+                );
             })
             .toList();
 
@@ -96,6 +109,7 @@ public class ApiQueryServiceInMemory implements ApiQueryService, InMemoryAlterna
                 apiCriteria.getIds() != null ||
                 apiCriteria.getDefinitionVersion() != null ||
                 apiCriteria.getEnvironmentId() != null ||
+                apiCriteria.getGuardrail() != null ||
                 (apiCriteria.getGroups() != null && !apiCriteria.getGroups().isEmpty()))
         ) {
             return this.storage()
@@ -120,6 +134,8 @@ public class ApiQueryServiceInMemory implements ApiQueryService, InMemoryAlterna
                         apiCriteria.getGroups().isEmpty() ||
                         (api.getGroups() != null && !Collections.disjoint(api.getGroups(), apiCriteria.getGroups()));
                     var matchesApiType = isNull(apiCriteria.getApiTypes()) || apiCriteria.getApiTypes().contains(api.getType());
+                    var matchesGuardrail =
+                        isNull(apiCriteria.getGuardrail()) || indexedGuardrailsOf(api).contains(apiCriteria.getGuardrail());
                     return (
                         matchesIntegrationId &&
                         matchesApiId &&
@@ -127,11 +143,20 @@ public class ApiQueryServiceInMemory implements ApiQueryService, InMemoryAlterna
                         matchesApiDefinitionVersion &&
                         matchesEnvironmentId &&
                         matchesGroups &&
-                        matchesApiType
+                        matchesApiType &&
+                        matchesGuardrail
                     );
                 });
         }
         return this.storage().stream();
+    }
+
+    /**
+     * The store answers this from the Guardrail index it keeps beside the definition, written by the same operation;
+     * the double reads the definition itself, which gives the same answer without a second place to keep in step.
+     */
+    private static Set<String> indexedGuardrailsOf(Api api) {
+        return GuardrailSteps.guardrailIdsOf(api.internalFlow());
     }
 
     @Override

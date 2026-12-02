@@ -26,6 +26,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.fasterxml.jackson.databind.JsonNode;
 import io.gravitee.apim.core.audit.model.AuditEntity;
 import io.gravitee.apim.core.credential.model.CredentialConsumer;
+import io.gravitee.apim.core.credential.model.CredentialConsumerWarning;
 import io.gravitee.gamma.rest.resources.credential.dto.CredentialDto;
 import io.gravitee.rest.api.model.permissions.RolePermission;
 import io.gravitee.rest.api.model.permissions.RolePermissionAction;
@@ -120,6 +121,37 @@ class CredentialResourceTest extends AbstractCredentialResourceTest {
         }
 
         @Test
+        void should_return_the_objects_that_kept_the_former_settings() {
+            var credential = givenACredential();
+            credentialConsumers.givenWarnings(
+                new CredentialConsumerWarning("aim", "llm-proxy", "proxy-1", "Support bot", "You cannot update this LLM proxy.")
+            );
+
+            var response = rootTarget(credential.id())
+                .request()
+                .put(json(Map.of("name", "OpenAI", "references", Map.of("token", "/vault/secret/openai:prod"))));
+
+            assertThat(response.getStatus()).isEqualTo(OK_200);
+            var warning = response.readEntity(JsonNode.class).get("consumerWarnings").get(0);
+            assertThat(warning.get("module").asText()).isEqualTo("aim");
+            assertThat(warning.get("type").asText()).isEqualTo("llm-proxy");
+            assertThat(warning.get("id").asText()).isEqualTo("proxy-1");
+            assertThat(warning.get("name").asText()).isEqualTo("Support bot");
+            assertThat(warning.get("message").asText()).isEqualTo("You cannot update this LLM proxy.");
+        }
+
+        @Test
+        void should_return_no_warning_when_every_object_took_the_change() {
+            var credential = givenACredential();
+
+            var response = rootTarget(credential.id())
+                .request()
+                .put(json(Map.of("name", "OpenAI", "references", Map.of("token", "/vault/secret/openai:prod"))));
+
+            assertThat(response.readEntity(JsonNode.class).get("consumerWarnings")).isEmpty();
+        }
+
+        @Test
         void should_keep_the_references_of_a_managed_credential_when_none_are_given() {
             var credential = givenAManagedCredential();
 
@@ -201,6 +233,21 @@ class CredentialResourceTest extends AbstractCredentialResourceTest {
             var response = rootTarget(credential.id()).path("_rotate").request().post(json(Map.of()));
 
             assertThat(response.getStatus()).isEqualTo(BAD_REQUEST_400);
+        }
+
+        @Test
+        void should_return_409_when_the_secret_to_rotate_no_longer_exists() {
+            var credential = givenAManagedCredential();
+            secretCrudService.reset();
+
+            var response = rootTarget(credential.id()).path("_rotate").request().post(json(Map.of("values", Map.of("token", "sk-new"))));
+
+            assertThat(response.getStatus()).isEqualTo(CONFLICT_409);
+            assertThat(response.readEntity(JsonNode.class).get("message").asText()).isEqualTo(
+                "Credential " +
+                    credential.id() +
+                    " cannot be rotated: the secret of token no longer exists. Delete the credential and create it again."
+            );
         }
 
         @Test

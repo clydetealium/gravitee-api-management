@@ -47,6 +47,14 @@ public class PortalCrudServiceInMemory implements PortalCrudService, InMemoryAlt
     }
 
     @Override
+    public Optional<Portal> updateName(PortalId portalId, String environmentId, String name) {
+        return findByIdAndEnvironmentId(portalId, environmentId).map(portal -> {
+            portal.update(name, portal.getNavigationStructure(), portal.getActiveThemeId());
+            return update(portal);
+        });
+    }
+
+    @Override
     public Optional<Portal> findByIdAndEnvironmentId(PortalId portalId, String environmentId) {
         return storage
             .stream()
@@ -74,6 +82,15 @@ public class PortalCrudServiceInMemory implements PortalCrudService, InMemoryAlt
         return findByEnvironmentId(environmentId)
             .stream()
             .filter(p -> Objects.equals(activeThemeId, p.getActiveThemeId()))
+            .toList();
+    }
+
+    @Override
+    public List<Portal> findByAccessPointId(String accessPointId) {
+        return storage
+            .stream()
+            .filter(p -> accessPointId.equals(p.getAccessPointId()))
+            .map(PortalCrudServiceInMemory::copyOf)
             .toList();
     }
 
@@ -108,7 +125,8 @@ public class PortalCrudServiceInMemory implements PortalCrudService, InMemoryAlt
             portal.getNavigationStructure(),
             portal.getActiveThemeId(),
             portal.isDefault(),
-            portal.getUrl()
+            portal.isCreatedFromConsole(),
+            portal.getAccessPointId()
         );
     }
 }

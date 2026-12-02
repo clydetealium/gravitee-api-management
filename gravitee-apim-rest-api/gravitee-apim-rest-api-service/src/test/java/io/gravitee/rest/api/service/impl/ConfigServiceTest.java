@@ -49,6 +49,7 @@ import static io.gravitee.rest.api.model.parameters.Key.PORTAL_NEXT_APPLICATIONS
 import static io.gravitee.rest.api.model.parameters.Key.PORTAL_NEXT_APPLICATIONS_MEMBERSHIP_INVITATIONS_ENABLED;
 import static io.gravitee.rest.api.model.parameters.Key.PORTAL_NEXT_APPLICATIONS_MEMBERSHIP_TRANSFER_OWNERSHIP_ENABLED;
 import static io.gravitee.rest.api.model.parameters.Key.PORTAL_NEXT_SEARCH_FUZZY;
+import static io.gravitee.rest.api.model.parameters.Key.PORTAL_NEXT_SKIP_LOGIN_WITH_SINGLE_IDP_ENABLED;
 import static io.gravitee.rest.api.model.parameters.Key.PORTAL_SCHEDULER_NOTIFICATIONS;
 import static io.gravitee.rest.api.model.parameters.Key.PORTAL_URL;
 import static io.gravitee.rest.api.model.parameters.Key.USER_GROUP_REQUIRED_ENABLED;
@@ -58,6 +59,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
@@ -69,8 +71,10 @@ import static org.mockito.Mockito.when;
 import inmemory.AccessPointQueryServiceInMemory;
 import io.gravitee.apim.core.access_point.model.AccessPoint;
 import io.gravitee.apim.core.access_point.query_service.AccessPointQueryService;
+import io.gravitee.apim.core.exception.ValidationDomainException;
 import io.gravitee.apim.core.installation.query_service.InstallationAccessQueryService;
 import io.gravitee.apim.core.portal.domain_service.DefaultPortalDomainService;
+import io.gravitee.apim.core.portal.domain_service.PortalAddressDomainService;
 import io.gravitee.apim.core.portal.exception.SeveralPortalsInEnvironmentException;
 import io.gravitee.rest.api.model.parameters.Key;
 import io.gravitee.rest.api.model.parameters.ParameterReferenceType;
@@ -93,11 +97,14 @@ import io.gravitee.rest.api.service.common.GraviteeContext;
 import io.gravitee.rest.api.service.validator.SenderSettingsValidator;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.ConstraintViolationException;
+import java.net.URI;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.Function;
+import lombok.SneakyThrows;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -145,6 +152,9 @@ class ConfigServiceTest {
 
     @Mock
     private DefaultPortalDomainService defaultPortalDomainService;
+
+    @Mock
+    private PortalAddressDomainService portalAddressDomainService;
 
     @BeforeEach
     public void setup() {
@@ -427,7 +437,7 @@ class ConfigServiceTest {
     }
 
     @Test
-    void should_sync_default_portal_url_when_saving_environment_portal_settings() {
+    void should_link_unlinked_portals_when_saving_environment_portal_settings() {
         PortalSettingsEntity portalSettingsEntity = new PortalSettingsEntity();
         portalSettingsEntity.getPortal().setUrl("https://portal.acme.io");
 
@@ -444,22 +454,75 @@ class ConfigServiceTest {
                 ParameterReferenceType.ENVIRONMENT
             );
         inOrder.verify(defaultPortalDomainService).ensureDefault("DEFAULT", "DEFAULT");
-        inOrder.verify(defaultPortalDomainService).syncUrl("DEFAULT");
+        inOrder.verify(defaultPortalDomainService).linkUnlinkedPortals("DEFAULT");
     }
 
     @Test
-    void should_save_settings_and_sync_the_url_when_the_environment_has_several_portals() {
+    @SneakyThrows
+    void should_move_the_shared_portals_from_the_portal_url_read_before_saving() {
+        var previousUrl = Optional.of(URI.create("http://localhost:4100/next").toURL());
+        when(portalAddressDomainService.portalUrl("DEFAULT")).thenReturn(previousUrl);
+        PortalSettingsEntity portalSettingsEntity = new PortalSettingsEntity();
+        portalSettingsEntity.getPortal().setUrl("https://portal.acme.io");
+
+        configService.save(GraviteeContext.getExecutionContext(), portalSettingsEntity);
+
+        var inOrder = inOrder(portalAddressDomainService, mockParameterService, defaultPortalDomainService);
+        inOrder.verify(portalAddressDomainService).portalUrl("DEFAULT");
+        inOrder
+            .verify(mockParameterService)
+            .save(
+                GraviteeContext.getExecutionContext(),
+                PORTAL_URL,
+                "https://portal.acme.io",
+                "DEFAULT",
+                ParameterReferenceType.ENVIRONMENT
+            );
+        inOrder.verify(portalAddressDomainService).followPortalUrl("DEFAULT", previousUrl);
+        inOrder.verify(defaultPortalDomainService).linkUnlinkedPortals("DEFAULT");
+    }
+
+    @Test
+    void should_save_nothing_when_the_portal_url_is_a_host_a_portal_already_uses() {
+        doThrow(new ValidationDomainException("Host [partners.acme.io] is already used by a portal"))
+            .when(portalAddressDomainService)
+            .validatePortalUrl("DEFAULT", "https://partners.acme.io");
+        PortalSettingsEntity portalSettingsEntity = new PortalSettingsEntity();
+        portalSettingsEntity.getPortal().setUrl("https://partners.acme.io");
+
+        assertThatThrownBy(() -> configService.save(GraviteeContext.getExecutionContext(), portalSettingsEntity))
+            .isInstanceOf(ValidationDomainException.class)
+            .hasMessageContaining("partners.acme.io");
+
+        verifyNoInteractions(mockParameterService, defaultPortalDomainService);
+        verify(portalAddressDomainService, never()).followPortalUrl(any(), any());
+    }
+
+    @Test
+    void should_resolve_the_saved_portal_url_rather_than_the_one_read_before_saving() {
+        when(portalAddressDomainService.portalUrl("DEFAULT")).thenAnswer(invocation -> {
+            GraviteeContext.getCurrentParameters().put(PORTAL_URL, "http://localhost:4100");
+            return Optional.empty();
+        });
+
+        configService.save(GraviteeContext.getExecutionContext(), new PortalSettingsEntity());
+
+        assertThat(GraviteeContext.getCurrentParameters()).doesNotContainKey(PORTAL_URL);
+    }
+
+    @Test
+    void should_save_settings_and_link_unlinked_portals_when_the_environment_has_several_portals() {
         when(defaultPortalDomainService.ensureDefault("DEFAULT", "DEFAULT")).thenThrow(
             new SeveralPortalsInEnvironmentException("DEFAULT", List.of("[p1] \"One\"", "[p2] \"Two\""))
         );
 
         configService.save(GraviteeContext.getExecutionContext(), new PortalSettingsEntity());
 
-        verify(defaultPortalDomainService).syncUrl("DEFAULT");
+        verify(defaultPortalDomainService).linkUnlinkedPortals("DEFAULT");
     }
 
     @Test
-    void should_not_sync_default_portal_url_when_saving_organization_settings() {
+    void should_not_link_portals_when_saving_organization_settings() {
         configService.save(GraviteeContext.getExecutionContext(), new ConsoleSettingsEntity());
 
         verifyNoInteractions(defaultPortalDomainService);
@@ -471,6 +534,7 @@ class ConfigServiceTest {
         params.put(PORTAL_NEXT_APPLICATIONS_MEMBERSHIP_ENABLED.key(), singletonList("true"));
         params.put(PORTAL_NEXT_APPLICATIONS_MEMBERSHIP_TRANSFER_OWNERSHIP_ENABLED.key(), singletonList("true"));
         params.put(PORTAL_NEXT_APPLICATIONS_MEMBERSHIP_INVITATIONS_ENABLED.key(), singletonList("true"));
+        params.put(PORTAL_NEXT_SKIP_LOGIN_WITH_SINGLE_IDP_ENABLED.key(), singletonList("true"));
 
         when(
             mockParameterService.findAll(
@@ -494,6 +558,9 @@ class ConfigServiceTest {
             .isTrue();
         assertThat(portalSettings.getPortalNext().getApplications().getMembership().getInvitations().isEnabled())
             .as("portalNext applications.membership.invitations enabled")
+            .isTrue();
+        assertThat(portalSettings.getPortalNext().getSkipLoginWithSingleIdp().isEnabled())
+            .as("portalNext skipLoginWithSingleIdp enabled")
             .isTrue();
     }
 
@@ -522,6 +589,9 @@ class ConfigServiceTest {
         assertThat(portalSettings.getPortalNext().getApplications().getMembership().getInvitations().isEnabled())
             .as("portalNext applications.membership.invitations disabled by default")
             .isFalse();
+        assertThat(portalSettings.getPortalNext().getSkipLoginWithSingleIdp().isEnabled())
+            .as("portalNext skipLoginWithSingleIdp disabled by default")
+            .isFalse();
     }
 
     @Test
@@ -530,6 +600,7 @@ class ConfigServiceTest {
         portalSettingsEntity.getPortalNext().getApplications().getMembership().setEnabled(true);
         portalSettingsEntity.getPortalNext().getApplications().getMembership().setTransferOwnership(new Enabled(false));
         portalSettingsEntity.getPortalNext().getApplications().getMembership().setInvitations(new Enabled(true));
+        portalSettingsEntity.getPortalNext().setSkipLoginWithSingleIdp(new Enabled(true));
 
         configService.save(GraviteeContext.getExecutionContext(), portalSettingsEntity);
 
@@ -551,6 +622,26 @@ class ConfigServiceTest {
             GraviteeContext.getExecutionContext(),
             PORTAL_NEXT_APPLICATIONS_MEMBERSHIP_INVITATIONS_ENABLED,
             "true",
+            "DEFAULT",
+            ParameterReferenceType.ENVIRONMENT
+        );
+        verify(mockParameterService, times(1)).save(
+            GraviteeContext.getExecutionContext(),
+            PORTAL_NEXT_SKIP_LOGIN_WITH_SINGLE_IDP_ENABLED,
+            "true",
+            "DEFAULT",
+            ParameterReferenceType.ENVIRONMENT
+        );
+    }
+
+    @Test
+    void should_save_skip_login_with_single_idp_as_null_when_not_set() {
+        configService.save(GraviteeContext.getExecutionContext(), new PortalSettingsEntity());
+
+        verify(mockParameterService).save(
+            GraviteeContext.getExecutionContext(),
+            PORTAL_NEXT_SKIP_LOGIN_WITH_SINGLE_IDP_ENABLED,
+            (String) null,
             "DEFAULT",
             ParameterReferenceType.ENVIRONMENT
         );

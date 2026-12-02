@@ -20,7 +20,9 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import inmemory.PlanQueryServiceInMemory;
@@ -33,10 +35,14 @@ import io.gravitee.apim.core.analytics_engine.model.FilterValuesPage;
 import io.gravitee.apim.core.analytics_engine.query_service.FilterValuesQueryService;
 import io.gravitee.apim.core.plan.model.Plan;
 import io.gravitee.definition.model.DefinitionVersion;
+import io.gravitee.repository.management.model.Parameter;
+import io.gravitee.repository.management.model.ParameterReferenceType;
+import io.gravitee.rest.api.management.v2.rest.model.Error;
 import io.gravitee.rest.api.management.v2.rest.model.analytics.engine.FilterValueItem;
 import io.gravitee.rest.api.management.v2.rest.model.analytics.engine.FilterValuesResponse;
 import io.gravitee.rest.api.management.v2.rest.resource.AbstractResourceTest;
 import io.gravitee.rest.api.model.EnvironmentEntity;
+import io.gravitee.rest.api.model.parameters.Key;
 import io.gravitee.rest.api.model.v4.plan.GenericPlanEntity;
 import io.gravitee.rest.api.service.common.ExecutionContext;
 import io.gravitee.rest.api.service.common.GraviteeContext;
@@ -51,6 +57,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayNameGeneration;
 import org.junit.jupiter.api.DisplayNameGenerator;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 @DisplayNameGeneration(DisplayNameGenerator.ReplaceUnderscores.class)
 class ObservabilityFilterValuesResourceTest extends AbstractResourceTest {
@@ -132,6 +140,21 @@ class ObservabilityFilterValuesResourceTest extends AbstractResourceTest {
         var response = rootTarget("HTTP_PATH/values").request().get();
 
         assertThat(response).hasStatus(400);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "NATIVE_TOPIC", "NATIVE_OPERATION" })
+    void should_return_400_for_a_keyword_filter_whose_store_holds_no_value_pool(String filterName) {
+        var response = rootTarget(filterName + "/values").queryParam("query", "ka").request().get();
+
+        assertThat(response)
+            .hasStatus(400)
+            .asEntity(Error.class)
+            .satisfies(error -> {
+                assertThat(error.getHttpStatus()).isEqualTo(400);
+                assertThat(error.getTechnicalCode()).isEqualTo("observability.filter.value_listing_not_supported");
+                assertThat(error.getMessage()).isEqualTo("Filter '" + filterName + "' of type KEYWORD does not support value listing");
+            });
     }
 
     @Test
@@ -243,6 +266,41 @@ class ObservabilityFilterValuesResourceTest extends AbstractResourceTest {
             .asEntity(FilterValuesResponse.class)
             .extracting(FilterValuesResponse::getData)
             .satisfies(data -> assertThat(data).extracting(FilterValueItem::getValue).containsExactly("high", "low"));
+    }
+
+    /** The wider core grammar also opens assign-metrics values to the Console (OBS-175): aggregates, like any keyword field. */
+    @Test
+    void should_return_the_values_of_a_custom_field() {
+        when(
+            filterValuesQueryService.searchFilterValues(
+                any(),
+                any(),
+                argThat(name -> name != null && name.name().equals("custom.fraud-tier")),
+                any(),
+                any(),
+                anyInt(),
+                eq(10),
+                any(),
+                any(),
+                any()
+            )
+        ).thenReturn(new FilterValuesPage(List.of(new FilterValue("gold"), new FilterValue("silver")), null));
+
+        var response = rootTarget("custom.fraud-tier/values").request().get();
+
+        assertThat(response)
+            .hasStatus(200)
+            .asEntity(FilterValuesResponse.class)
+            .extracting(FilterValuesResponse::getData)
+            .satisfies(data -> assertThat(data).extracting(FilterValueItem::getValue).containsExactly("gold", "silver"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "custom.tier*", "custom. " })
+    void should_return_400_for_a_custom_name_outside_the_grammar(String name) {
+        var response = rootTarget(name + "/values").request().get();
+
+        assertThat(response).hasStatus(400).asError().hasHttpStatus(400).hasMessage("Invalid filter name");
     }
 
     @Test
@@ -638,5 +696,49 @@ class ObservabilityFilterValuesResourceTest extends AbstractResourceTest {
                 assertThat(body.getPagination().getPage()).isEqualTo(2);
                 assertThat(body.getPagination().getPerPage()).isEqualTo(5);
             });
+    }
+
+    @Test
+    void should_refuse_listing_end_users_while_the_organization_does_not_display_them() {
+        reset(filterValuesQueryService);
+
+        var response = rootTarget("USER/values").request().get();
+
+        assertThat(response)
+            .hasStatus(400)
+            .asError()
+            .hasMessage("Filter 'USER' needs the organization setting 'logging.user.displayed'")
+            .extracting(error -> error.getTechnicalCode())
+            .isEqualTo("observability.filter.end_user_not_displayed");
+        verifyNoInteractions(filterValuesQueryService);
+    }
+
+    @Test
+    void should_list_end_users_while_the_organization_displays_them() {
+        parametersQueryService.initWith(
+            List.of(new Parameter(Key.LOGGING_USER_DISPLAYED.key(), ORGANIZATION, ParameterReferenceType.ORGANIZATION, "true"))
+        );
+        when(
+            filterValuesQueryService.searchFilterValues(
+                any(),
+                any(),
+                eq(FilterSpec.Name.USER),
+                any(),
+                any(),
+                anyInt(),
+                eq(10),
+                any(),
+                any(),
+                any()
+            )
+        ).thenReturn(new FilterValuesPage(List.of(new FilterValue("alice")), null));
+
+        var response = rootTarget("USER/values").request().get();
+
+        assertThat(response)
+            .hasStatus(200)
+            .asEntity(FilterValuesResponse.class)
+            .extracting(FilterValuesResponse::getData)
+            .satisfies(data -> assertThat(data).extracting(FilterValueItem::getValue).containsExactly("alice"));
     }
 }

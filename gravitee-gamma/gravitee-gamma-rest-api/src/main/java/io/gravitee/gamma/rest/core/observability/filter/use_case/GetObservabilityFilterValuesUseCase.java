@@ -17,6 +17,7 @@ package io.gravitee.gamma.rest.core.observability.filter.use_case;
 
 import io.gravitee.apim.core.UseCase;
 import io.gravitee.gamma.rest.core.observability.catalog.model.AdditionalMetricValueType;
+import io.gravitee.gamma.rest.core.observability.filter.domain_service.EndUserDisplayDomainService;
 import io.gravitee.gamma.rest.core.observability.filter.exception.ObservabilityFilterNotFoundException;
 import io.gravitee.gamma.rest.core.observability.filter.exception.UnsupportedObservabilityFilterException;
 import io.gravitee.gamma.rest.core.observability.filter.model.ApiType;
@@ -29,6 +30,7 @@ import io.gravitee.gamma.rest.core.observability.filter.port.service_provider.Ob
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Stream;
 import lombok.AllArgsConstructor;
 
 /**
@@ -52,7 +54,9 @@ import lombok.AllArgsConstructor;
  * </ul>
  *
  * <p>A name is looked up in the catalog first; a well-formed additional metric field name the catalog does not list
- * (OBS-70) is typed by its prefix, so the values of a discovered field are served without discovery. Anything else
+ * (OBS-70) is typed by its prefix, a custom field name ({@code custom.<name>}) as a keyword, so the values of a field
+ * are served without discovery. A name under one of those roots that breaks the grammar yields
+ * {@link UnsupportedObservabilityFilterException#invalidName} → HTTP 400 naming the rule. Anything else
  * yields {@link ObservabilityFilterNotFoundException} → HTTP 404. Pagination is <b>1-based</b>: {@code perPage} is clamped
  * to {@value #MAX_PER_PAGE}, while a {@code page} outside 1..{@value #MAX_PAGE} is refused (HTTP 400)
  * rather than clamped — serving a different page than the caller asked for would hide their bug. An
@@ -77,8 +81,12 @@ public class GetObservabilityFilterValuesUseCase {
 
     private final FilterRegistry filterRegistry;
     private final ObservabilityFilterDataPort filterDataPort;
+    private final EndUserDisplayDomainService endUserDisplay;
 
-    /** @param apiProduct the single API product the request is scoped to, or {@code null} */
+    /**
+     * @param apiProduct the single API product the request is scoped to, or {@code null}
+     * @param organizationId the organization whose settings decide whether the end user may be listed
+     */
     public record Input(
         String filterName,
         String query,
@@ -87,10 +95,11 @@ public class GetObservabilityFilterValuesUseCase {
         Integer page,
         Integer perPage,
         Set<ApiType> apiTypes,
-        String apiProduct
+        String apiProduct,
+        String organizationId
     ) {
         public Input(String filterName, String query, Long from, Long to, Integer page, Integer perPage, Set<ApiType> apiTypes) {
-            this(filterName, query, from, to, page, perPage, apiTypes, null);
+            this(filterName, query, from, to, page, perPage, apiTypes, null, null);
         }
 
         public Input(String filterName, String query, Long from, Long to, Integer page, Integer perPage) {
@@ -101,6 +110,7 @@ public class GetObservabilityFilterValuesUseCase {
     public record Output(FilterValuesPage values, int page, int perPage) {}
 
     public Output execute(Input input) {
+        endUserDisplay.requireDisplayedIfNamed(input.organizationId(), Stream.of(input.filterName()));
         Set<ApiType> apiTypes = input.apiTypes() != null ? input.apiTypes() : Set.of();
         FilterSpec spec = lookupFilter(input.filterName(), apiTypes);
         int page = resolvePage(input);
@@ -165,9 +175,21 @@ public class GetObservabilityFilterValuesUseCase {
         return new FilterValuesPage(List.copyOf(data), total);
     }
 
-    /** The store narrows KEYWORD values by an exact, case-insensitive match; the synthetic value follows suit. */
+    /**
+     * The store narrows KEYWORD values to those starting with the query, whatever its case; the synthetic value follows
+     * suit on its value and, having no stored id a user would recognise, on its label too.
+     */
     private static boolean noEntrypointMatches(String query) {
-        return query == null || query.isBlank() || StaticFilters.NO_ENTRYPOINT_VALUE.equalsIgnoreCase(query);
+        return (
+            query == null ||
+            query.isBlank() ||
+            startsWithIgnoringCase(StaticFilters.NO_ENTRYPOINT_VALUE, query) ||
+            startsWithIgnoringCase(StaticFilters.NO_ENTRYPOINT_LABEL, query)
+        );
+    }
+
+    private static boolean startsWithIgnoringCase(String text, String start) {
+        return text.regionMatches(true, 0, start, 0, start.length());
     }
 
     private FilterSpec lookupFilter(String filterName, Set<ApiType> apiTypes) {
@@ -177,7 +199,15 @@ public class GetObservabilityFilterValuesUseCase {
             .filter(s -> s.name().equals(filterName))
             .findFirst()
             .or(() -> filterRegistry.specFor(filterName).filter(spec -> spec.valueType() != null))
-            .orElseThrow(() -> new ObservabilityFilterNotFoundException(filterName));
+            .orElseThrow(() -> unlisted(filterName));
+    }
+
+    private RuntimeException unlisted(String filterName) {
+        var refusal = filterRegistry.nameRefusal(filterName);
+        if (refusal.isPresent()) {
+            return UnsupportedObservabilityFilterException.invalidName(filterName, refusal.get());
+        }
+        return new ObservabilityFilterNotFoundException(filterName);
     }
 
     private static FilterValuesPage handleEnum(FilterSpec spec, Input input, Set<ApiType> apiTypes, int page, int perPage) {

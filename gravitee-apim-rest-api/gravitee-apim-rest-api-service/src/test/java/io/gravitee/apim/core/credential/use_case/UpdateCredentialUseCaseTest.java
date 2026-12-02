@@ -15,8 +15,10 @@
  */
 package io.gravitee.apim.core.credential.use_case;
 
+import static io.gravitee.apim.core.credential.use_case.CredentialFixture.ENV_ID;
 import static io.gravitee.apim.core.credential.use_case.CredentialFixture.FOREIGN_USER_ID;
 import static io.gravitee.apim.core.credential.use_case.CredentialFixture.NEXT_YEAR;
+import static io.gravitee.apim.core.credential.use_case.CredentialFixture.ORG_ID;
 import static io.gravitee.apim.core.credential.use_case.CredentialFixture.OTHER_USER_ID;
 import static io.gravitee.apim.core.credential.use_case.CredentialFixture.OUTSIDER_ID;
 import static io.gravitee.apim.core.credential.use_case.CredentialFixture.OWNER_ID;
@@ -31,9 +33,11 @@ import io.gravitee.apim.core.credential.exception.SecretPermissionRequiredExcept
 import io.gravitee.apim.core.credential.model.Credential;
 import io.gravitee.apim.core.credential.model.CredentialActor;
 import io.gravitee.apim.core.credential.model.CredentialActor.SecretAccess;
+import io.gravitee.apim.core.credential.model.CredentialConsumerWarning;
 import io.gravitee.apim.core.credential.model.CredentialStrategy;
 import io.gravitee.apim.core.credential.model.SecretReference;
 import io.gravitee.apim.core.credential.model.UpdateCredentialCommand;
+import io.gravitee.apim.core.credential.service_provider.CredentialConsumerPort;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -60,14 +64,22 @@ class UpdateCredentialUseCaseTest extends AbstractUseCaseTest {
         Credential credential,
         UnaryOperator<UpdateCredentialCommand.UpdateCredentialCommandBuilder> customizer
     ) {
+        return execute(actor, credential, customizer).credential();
+    }
+
+    private UpdateCredentialUseCase.Output execute(
+        CredentialActor actor,
+        Credential credential,
+        UnaryOperator<UpdateCredentialCommand.UpdateCredentialCommandBuilder> customizer
+    ) {
         var unchanged = UpdateCredentialCommand.builder()
             .name(credential.name())
             .serviceId(credential.serviceId())
             .expiresAt(credential.expiresAt())
             .configuration(credential.configuration());
-        return fixture.updateCredentialUseCase
-            .execute(new UpdateCredentialUseCase.Input(actor, credential.id(), customizer.apply(unchanged).build()))
-            .credential();
+        return fixture.updateCredentialUseCase.execute(
+            new UpdateCredentialUseCase.Input(actor, credential.id(), customizer.apply(unchanged).build())
+        );
     }
 
     @Test
@@ -95,6 +107,69 @@ class UpdateCredentialUseCaseTest extends AbstractUseCaseTest {
     }
 
     @Test
+    void should_tell_the_consumers_when_the_references_change() {
+        var credential = fixture.givenACredential();
+
+        update(fixture.owner(), credential, c -> c.references(Map.of("token", "/vault/secret/openai:token-v2")));
+
+        assertThat(fixture.consumers.changes()).containsExactly(
+            new CredentialConsumerPort.Change(ORG_ID, ENV_ID, credential.id(), OWNER_ID)
+        );
+    }
+
+    @Test
+    void should_tell_the_consumers_when_the_configuration_changes() {
+        var credential = fixture.givenACredential(c ->
+            c
+                .strategy(CredentialStrategy.API_KEY)
+                .configuration(Map.of("headerName", "X-Api-Key"))
+                .references(Map.of("value", "/vault/secret/azure:key"))
+        );
+
+        update(fixture.owner(), credential, c -> c.configuration(Map.of("headerName", "api-key")));
+
+        assertThat(fixture.consumers.changes()).containsExactly(
+            new CredentialConsumerPort.Change(ORG_ID, ENV_ID, credential.id(), OWNER_ID)
+        );
+    }
+
+    @Test
+    void should_not_tell_the_consumers_when_only_the_details_change() {
+        var credential = fixture.givenACredential();
+
+        update(fixture.owner(), credential, c ->
+            c.name("OpenAI staging").serviceId("openai-eu").expiresAt(NEXT_YEAR).references(Map.of("token", "/vault/secret/openai:token"))
+        );
+
+        assertThat(fixture.consumers.changes()).isEmpty();
+    }
+
+    @Test
+    void should_return_the_warnings_of_the_consumers_that_kept_the_former_settings() {
+        var credential = fixture.givenACredential();
+        var warning = new CredentialConsumerWarning("aim", "llm-proxy", "p1", "Support bot", "You cannot update this LLM proxy.");
+        fixture.consumers.givenWarnings(warning);
+
+        var output = execute(fixture.owner(), credential, c -> c.references(Map.of("token", "/vault/secret/openai:token-v2")));
+
+        assertThat(output.warnings()).containsExactly(warning);
+    }
+
+    @Test
+    void should_return_no_warning_when_only_the_details_change() {
+        var credential = fixture.givenACredential();
+        fixture.consumers.givenWarnings(
+            new CredentialConsumerWarning("aim", "llm-proxy", "p1", "Support bot", "You cannot update this LLM proxy.")
+        );
+
+        var output = execute(fixture.owner(), credential, c ->
+            c.name("OpenAI staging").references(Map.of("token", "/vault/secret/openai:token"))
+        );
+
+        assertThat(output.warnings()).isEmpty();
+    }
+
+    @Test
     void should_turn_a_path_into_an_expression_and_back() {
         var credential = fixture.givenACredential();
         var expression = "{#secrets.get(#context.attributes['openai-key-uri'])}";
@@ -119,7 +194,7 @@ class UpdateCredentialUseCaseTest extends AbstractUseCaseTest {
     }
 
     @Test
-    void should_not_point_an_expression_at_the_secret_of_another_credential() {
+    void should_refuse_a_gravitee_expression_with_a_dynamic_key_since_it_cannot_name_its_environment() {
         var credential = fixture.givenACredential();
 
         assertThatThrownBy(() ->
@@ -128,7 +203,7 @@ class UpdateCredentialUseCaseTest extends AbstractUseCaseTest {
             )
         )
             .isInstanceOf(InvalidCredentialException.class)
-            .hasMessageContaining("another credential");
+            .hasMessageContaining("?envId={envId}");
         assertThat(fixture.credentialCrudService.storage()).containsExactly(credential);
     }
 
@@ -138,7 +213,7 @@ class UpdateCredentialUseCaseTest extends AbstractUseCaseTest {
 
         assertThatThrownBy(() ->
             update(fixture.admin(), credential, c ->
-                c.references(Map.of("token", "{#secrets.get('/gravitee/cred' + 'ential.other.token:value')}"))
+                c.references(Map.of("token", "{#secrets.get('/gravitee/cred' + 'ential.other.token:value?envId=" + ENV_ID + "')}"))
             )
         )
             .isInstanceOf(InvalidCredentialException.class)
@@ -162,15 +237,29 @@ class UpdateCredentialUseCaseTest extends AbstractUseCaseTest {
         var credential = fixture.givenACredential();
         var withoutRead = fixture.ownerWithSecretAccess(SecretAccess.CREATE, SecretAccess.UPDATE, SecretAccess.DELETE);
 
-        assertThatThrownBy(() -> update(withoutRead, credential, c -> c.references(Map.of("token", "/gravitee/other-secret:value"))))
+        assertThatThrownBy(() ->
+            update(withoutRead, credential, c -> c.references(Map.of("token", "/gravitee/other-secret:value?envId=" + ENV_ID)))
+        )
             .isInstanceOf(SecretPermissionRequiredException.class)
             .hasMessageContaining("read");
         assertThat(fixture.credentialCrudService.storage()).containsExactly(credential);
     }
 
     @Test
+    void should_not_point_at_a_secret_of_another_environment() {
+        var credential = fixture.givenACredential();
+
+        assertThatThrownBy(() ->
+            update(fixture.owner(), credential, c -> c.references(Map.of("token", "/gravitee/my-secret:value?envId=other-env")))
+        )
+            .isInstanceOf(InvalidCredentialException.class)
+            .hasMessageContaining("another environment");
+        assertThat(fixture.credentialCrudService.storage()).containsExactly(credential);
+    }
+
+    @Test
     void should_not_need_the_secret_read_permission_when_the_references_do_not_change() {
-        var credential = fixture.givenACredential(c -> c.references(Map.of("token", "/gravitee/my-secret:value")));
+        var credential = fixture.givenACredential(c -> c.references(Map.of("token", "/gravitee/my-secret:value?envId=" + ENV_ID)));
 
         var updated = update(fixture.ownerWithSecretAccess(), credential, c -> c.name("Renamed"));
 
@@ -183,7 +272,14 @@ class UpdateCredentialUseCaseTest extends AbstractUseCaseTest {
             c
                 .strategy(CredentialStrategy.OAUTH2)
                 .configuration(Map.of("tokenUrl", "https://idp.example.com/token"))
-                .references(Map.of("clientId", "/gravitee/my-client:value", "clientSecret", "/gravitee/my-secret:value"))
+                .references(
+                    Map.of(
+                        "clientId",
+                        "/gravitee/my-client:value?envId=" + ENV_ID,
+                        "clientSecret",
+                        "/gravitee/my-secret:value?envId=" + ENV_ID
+                    )
+                )
         );
 
         assertThatThrownBy(() ->
@@ -196,7 +292,7 @@ class UpdateCredentialUseCaseTest extends AbstractUseCaseTest {
 
     @Test
     void should_require_the_secret_read_permission_to_hand_over_a_credential_pointing_at_gravitee_secrets() {
-        var credential = fixture.givenACredential(c -> c.references(Map.of("token", "/gravitee/my-secret:value")));
+        var credential = fixture.givenACredential(c -> c.references(Map.of("token", "/gravitee/my-secret:value?envId=" + ENV_ID)));
 
         assertThatThrownBy(() -> update(fixture.ownerWithSecretAccess(), credential, c -> c.ownerId(OTHER_USER_ID))).isInstanceOf(
             SecretPermissionRequiredException.class
@@ -224,7 +320,7 @@ class UpdateCredentialUseCaseTest extends AbstractUseCaseTest {
 
     @Test
     void should_not_need_the_secret_read_permission_to_send_unchanged_references_back() {
-        var credential = fixture.givenACredential(c -> c.references(Map.of("token", "/gravitee/my-secret:value")));
+        var credential = fixture.givenACredential(c -> c.references(Map.of("token", "/gravitee/my-secret:value?envId=" + ENV_ID)));
 
         var updated = update(fixture.ownerWithSecretAccess(), credential, c -> c.name("Renamed").references(referencesOf(credential)));
 

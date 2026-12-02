@@ -150,6 +150,12 @@
             </dependency>
 
             <dependency>
+                <groupId>io.gravitee.runtime.overlay</groupId>
+                <artifactId>gravitee-runtime-overlay-definition</artifactId>
+                <version>${gravitee-runtime-overlay-definition.version}</version>
+            </dependency>
+
+            <dependency>
                 <groupId>io.gravitee.notifier</groupId>
                 <artifactId>gravitee-notifier-api</artifactId>
                 <version>${gravitee-notifier-api.version}</version>
@@ -183,6 +189,18 @@
                 <groupId>io.gravitee.resource</groupId>
                 <artifactId>gravitee-resource-api</artifactId>
                 <version>${gravitee-resource-api.version}</version>
+            </dependency>
+
+            <dependency>
+                <groupId>io.gravitee.resource</groupId>
+                <artifactId>gravitee-resource-ai-model-api</artifactId>
+                <version>${gravitee-resource-ai-model-api.version}</version>
+            </dependency>
+
+            <dependency>
+                <groupId>io.gravitee.inference.api</groupId>
+                <artifactId>gravitee-inference-api</artifactId>
+                <version>${gravitee-inference-api.version}</version>
             </dependency>
 
             <dependency>
@@ -607,6 +625,13 @@
                 <groupId>at.yawk.lz4</groupId>
                 <artifactId>lz4-java</artifactId>
                 <version>${lz4-java.version}</version>
+            </dependency>
+
+            <!-- Overrides the snappy-java brought by kafka-clients; the codec is loaded by kafka-clients -->
+            <dependency>
+                <groupId>org.xerial.snappy</groupId>
+                <artifactId>snappy-java</artifactId>
+                <version>${snappy-java.version}</version>
             </dependency>
 
             <dependency>

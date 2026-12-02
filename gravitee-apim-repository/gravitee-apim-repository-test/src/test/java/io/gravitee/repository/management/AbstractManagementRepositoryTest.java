@@ -222,7 +222,7 @@ public abstract class AbstractManagementRepositoryTest extends AbstractRepositor
     protected ApiCategoryOrderRepository apiCategoryOrderRepository;
 
     @Inject
-    protected GuardianRepository guardianRepository;
+    protected GuardrailRepository guardrailRepository;
 
     @Inject
     protected SharedPolicyGroupRepository sharedPolicyGroupRepository;
@@ -283,6 +283,9 @@ public abstract class AbstractManagementRepositoryTest extends AbstractRepositor
 
     @Inject
     protected CredentialRepository credentialRepository;
+
+    @Inject
+    protected LiveSessionRepository liveSessionRepository;
 
     protected void createModel(Object object) throws TechnicalException {
         switch (object) {
@@ -362,7 +365,7 @@ public abstract class AbstractManagementRepositoryTest extends AbstractRepositor
             case Integration integration -> integrationRepository.create(integration);
             case AsyncJob job -> asyncJobRepository.create(job);
             case ApiCategoryOrder apiCategoryOrder -> apiCategoryOrderRepository.create(apiCategoryOrder);
-            case Guardian guardian -> guardianRepository.create(guardian);
+            case Guardrail guardrail -> guardrailRepository.create(guardrail);
             case SharedPolicyGroup sharedPolicyGroup -> sharedPolicyGroupRepository.create(sharedPolicyGroup);
             case PortalMenuLink portalMenuLink -> portalMenuLinkRepository.create(portalMenuLink);
             case Portal portal -> portalRepository.create(portal);
@@ -382,6 +385,7 @@ public abstract class AbstractManagementRepositoryTest extends AbstractRepositor
             case Secret secret -> secretRepository.create(secret);
             case OrganizationKey organizationKey -> organizationKeyRepository.create(organizationKey);
             case Credential credential -> credentialRepository.create(credential);
+            case LiveSession liveSession -> liveSessionRepository.create(liveSession);
             case null, default -> {}
         }
     }

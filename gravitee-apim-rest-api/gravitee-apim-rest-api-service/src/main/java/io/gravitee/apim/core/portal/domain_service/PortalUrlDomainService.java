@@ -17,7 +17,6 @@ package io.gravitee.apim.core.portal.domain_service;
 
 import io.gravitee.apim.core.DomainService;
 import io.gravitee.apim.core.installation.query_service.InstallationAccessQueryService;
-import io.gravitee.apim.core.portal.model.Portal;
 import java.net.MalformedURLException;
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -41,24 +40,19 @@ public class PortalUrlDomainService {
      * @return empty when the environment has no portal URL, or one that is not an absolute http(s) URL without credentials
      */
     public Optional<URL> resolveDefaultPortalUrl(String environmentId) {
-        var portalUrl = installationAccessQueryService.getPortalUrl(environmentId);
+        return toPortalUrl(installationAccessQueryService.getPortalUrl(environmentId));
+    }
+
+    /** Like {@link #resolveDefaultPortalUrl}, for an environment that may not be the one of the request. */
+    Optional<URL> resolveDefaultPortalUrlOfAnyEnvironment(String environmentId) {
+        return toPortalUrl(installationAccessQueryService.getPortalUrlOfAnyEnvironment(environmentId));
+    }
+
+    private static Optional<URL> toPortalUrl(String portalUrl) {
         if (portalUrl == null || portalUrl.isBlank()) {
             return Optional.empty();
         }
         return toHttpUrl(withoutTrailingSlashes(portalUrl.strip()) + NEXT_PORTAL_PATH);
-    }
-
-    /**
-     * The URL a portal is served at. The default portal's URL is resolved from its environment on each call, so it
-     * follows the environment's portal URL and Cloud access points; any other portal is served at its stored URL.
-     *
-     * @return empty when the portal is the default one and {@link #resolveDefaultPortalUrl(String)} gives no URL
-     */
-    public Optional<URL> resolveUrl(Portal portal) {
-        if (portal.isDefault()) {
-            return resolveDefaultPortalUrl(portal.getEnvironmentId());
-        }
-        return Optional.of(portal.getUrl());
     }
 
     private static String withoutTrailingSlashes(String url) {
@@ -69,7 +63,7 @@ public class PortalUrlDomainService {
         return url.substring(0, end);
     }
 
-    private static Optional<URL> toHttpUrl(String value) {
+    static Optional<URL> toHttpUrl(String value) {
         try {
             var uri = new URI(value);
             // A user-info part would put credentials in the stored URL and in the logs.

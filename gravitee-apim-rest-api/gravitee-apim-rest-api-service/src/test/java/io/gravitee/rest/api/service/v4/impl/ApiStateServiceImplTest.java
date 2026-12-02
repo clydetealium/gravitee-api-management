@@ -20,6 +20,7 @@ import static java.util.Collections.emptyList;
 import static java.util.Collections.singleton;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
+import static org.assertj.core.api.SoftAssertions.assertSoftly;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doThrow;
@@ -33,7 +34,7 @@ import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import io.gravitee.apim.core.cluster.domain_service.ValidateApiClusterBindingService;
+import io.gravitee.apim.core.deployment.service_provider.ApiDeploymentGate;
 import io.gravitee.common.event.EventManager;
 import io.gravitee.definition.jackson.datatype.GraviteeMapper;
 import io.gravitee.definition.model.DefinitionVersion;
@@ -42,6 +43,7 @@ import io.gravitee.definition.model.v4.property.Property;
 import io.gravitee.repository.exceptions.TechnicalException;
 import io.gravitee.repository.management.api.ApiRepository;
 import io.gravitee.repository.management.api.EventLatestRepository;
+import io.gravitee.repository.management.api.search.EventCriteria;
 import io.gravitee.repository.management.model.Api;
 import io.gravitee.repository.management.model.ApiLifecycleState;
 import io.gravitee.repository.management.model.Event;
@@ -50,6 +52,7 @@ import io.gravitee.rest.api.model.EventEntity;
 import io.gravitee.rest.api.model.EventQuery;
 import io.gravitee.rest.api.model.EventType;
 import io.gravitee.rest.api.model.UserEntity;
+import io.gravitee.rest.api.model.api.ApiDeploymentEntity;
 import io.gravitee.rest.api.model.v4.api.GenericApiEntity;
 import io.gravitee.rest.api.service.*;
 import io.gravitee.rest.api.service.common.ExecutionContext;
@@ -83,6 +86,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatcher;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -150,7 +154,7 @@ public class ApiStateServiceImplTest {
     private ApiValidationService apiValidationService;
 
     @Mock
-    private ValidateApiClusterBindingService validateApiClusterBindingService;
+    private ApiDeploymentGate deploymentValidator;
 
     @Mock
     private ApiConverter apiConverter;
@@ -215,7 +219,7 @@ public class ApiStateServiceImplTest {
             synchronizationService,
             eventManager,
             searchEngineService,
-            validateApiClusterBindingService
+            deploymentValidator
         );
         reset(searchEngineService);
         UserEntity admin = new UserEntity();
@@ -245,13 +249,13 @@ public class ApiStateServiceImplTest {
     }
 
     @Test
-    public void shouldThrowWhenBoundVirtualClusterIsNotDeployedOnStart() throws TechnicalException {
+    public void shouldThrowWhenAValidatorRefusesTheDefinitionOnStart() throws TechnicalException {
         api = new Api();
         when(apiValidationService.canDeploy(executionContext, API_ID)).thenReturn(true);
         when(apiRepository.findById(API_ID)).thenReturn(Optional.of(api));
-        doThrow(new ApiNotDeployableException("virtual cluster not deployed"))
-            .when(validateApiClusterBindingService)
-            .validateDeployable(any(), any(), any(), any());
+        doThrow(new ApiNotDeployableException("Guardrail 'guardrail-1' is not deployed"))
+            .when(deploymentValidator)
+            .validateDeployable(any());
 
         assertThatExceptionOfType(ApiNotDeployableException.class).isThrownBy(() ->
             apiStateService.start(executionContext, API_ID, USER_NAME)
@@ -308,6 +312,99 @@ public class ApiStateServiceImplTest {
         verify(searchEngineService, times(1)).index(eq(executionContext), argThat(argApi -> argApi.getId().equals(API_ID)), eq(false));
     }
 
+    /**
+     * A Guardrail change republishes the deployment the gateways run, published or started, under a number of its own
+     * written to the latest event of the API ({@code DeployApiInternalFlowDomainService}): the deployment that follows
+     * takes the number after it, whatever the type of that event.
+     */
+    @Test
+    public void should_deploy_under_the_number_after_the_one_of_the_latest_event() throws TechnicalException {
+        when(apiSearchService.findRepositoryApiById(executionContext, API_ID)).thenReturn(api);
+        when(apiValidationService.canDeploy(executionContext, API_ID)).thenReturn(true);
+        var criteria = givenTheLatestEvent(io.gravitee.repository.management.model.EventType.START_API, "8");
+
+        apiStateService.deploy(executionContext, API_ID, USER_NAME, new ApiDeploymentEntity());
+
+        assertSoftly(softly -> {
+            softly.assertThat(deploymentNumberWritten(EventType.PUBLISH_API)).as("deployment number").isEqualTo("9");
+            softly
+                .assertThat(criteria.getValue().getTypes())
+                .as("types of the latest event read")
+                .contains(
+                    io.gravitee.repository.management.model.EventType.PUBLISH_API,
+                    io.gravitee.repository.management.model.EventType.START_API
+                );
+            softly
+                .assertThat(criteria.getValue().getProperties())
+                .as("properties of the latest event read")
+                .containsEntry(Event.EventProperties.API_ID.getValue(), API_ID);
+        });
+    }
+
+    /**
+     * A gateway that missed the stop, the two falling within one synchronization, sees the start alone: it replaces
+     * the API it runs only under another number, so a start keeping the number would leave a Guardrail changed while
+     * the API was stopped unseen.
+     */
+    @Test
+    public void should_start_under_the_number_after_the_one_of_the_latest_event() throws Exception {
+        givenTheStoredDefinition(guardrailDefinition("guardrail-2"));
+        givenTheLastPublishedDefinition(guardrailDefinition("guardrail-1"), "7");
+        givenTheLatestEvent(io.gravitee.repository.management.model.EventType.STOP_API, "8");
+
+        apiStateService.start(executionContext, API_ID, USER_NAME);
+
+        assertThat(deploymentNumberWritten(EventType.START_API)).as("deployment number").isEqualTo("9");
+    }
+
+    /**
+     * The latest event may be a Guardrail change republished on a started API, which is no published event: a stop
+     * taking the number of the last published one would hand the deployment that follows a number already used.
+     */
+    @Test
+    public void should_stop_under_the_number_of_the_latest_event() throws Exception {
+        api.setApiLifecycleState(ApiLifecycleState.CREATED);
+        api.setLifecycleState(LifecycleState.STARTED);
+        when(apiRepository.findById(API_ID)).thenReturn(Optional.of(api));
+        updatedApi.setLifecycleState(LifecycleState.STOPPED);
+        when(apiRepository.update(any())).thenReturn(updatedApi);
+        givenTheLastPublishedDefinition(guardrailDefinition("guardrail-1"), "7");
+        givenTheLatestEvent(io.gravitee.repository.management.model.EventType.START_API, "8");
+
+        apiStateService.stop(executionContext, API_ID, USER_NAME);
+
+        assertThat(deploymentNumberWritten(EventType.STOP_API)).as("deployment number").isEqualTo("8");
+    }
+
+    private ArgumentCaptor<EventCriteria> givenTheLatestEvent(
+        io.gravitee.repository.management.model.EventType type,
+        String deploymentNumber
+    ) {
+        var criteria = ArgumentCaptor.forClass(EventCriteria.class);
+        when(eventLatestRepository.search(criteria.capture(), eq(Event.EventProperties.API_ID), eq(0L), eq(1L))).thenReturn(
+            List.of(
+                Event.builder()
+                    .type(type)
+                    .properties(
+                        Map.of(
+                            Event.EventProperties.API_ID.getValue(),
+                            API_ID,
+                            Event.EventProperties.DEPLOYMENT_NUMBER.getValue(),
+                            deploymentNumber
+                        )
+                    )
+                    .build()
+            )
+        );
+        return criteria;
+    }
+
+    private String deploymentNumberWritten(EventType type) {
+        var properties = ArgumentCaptor.<Map<String, String>>captor();
+        verify(eventService).createApiEvent(eq(executionContext), any(), any(), eq(type), any(Api.class), properties.capture());
+        return properties.getValue().get(Event.EventProperties.DEPLOYMENT_NUMBER.getValue());
+    }
+
     @Test
     public void shouldReStartApi() throws TechnicalException {
         when(apiValidationService.canDeploy(executionContext, API_ID)).thenReturn(true);
@@ -334,7 +431,7 @@ public class ApiStateServiceImplTest {
 
         Map<String, String> properties = new HashMap<>();
         properties.put(Event.EventProperties.USER.getValue(), USER_NAME);
-        properties.put(Event.EventProperties.DEPLOYMENT_NUMBER.getValue(), "0");
+        properties.put(Event.EventProperties.DEPLOYMENT_NUMBER.getValue(), "1");
 
         verify(eventService).createApiEvent(
             eq(executionContext),
@@ -350,6 +447,92 @@ public class ApiStateServiceImplTest {
             argThat(argApi -> argApi.getId().equals(API_ID))
         );
         verify(searchEngineService, times(1)).index(eq(executionContext), argThat(argApi -> argApi.getId().equals(API_ID)), eq(false));
+    }
+
+    /**
+     * A Guardrail change reaches the gateways as soon as it is written, without a deployment, so the last published
+     * definition may predate it: restarting the API from that definition alone would silently drop the Guardrail.
+     */
+    @Test
+    public void should_restart_an_api_with_the_internal_flow_it_stores_rather_than_the_published_one() throws Exception {
+        givenTheStoredDefinition(guardrailDefinition("guardrail-2"));
+        givenTheLastPublishedDefinition(guardrailDefinition("guardrail-1"));
+
+        apiStateService.start(executionContext, API_ID, USER_NAME);
+
+        var started = objectMapper.readTree(definitionStartedWith());
+        assertSoftly(softly -> {
+            softly
+                .assertThat(started.at("/internalFlow/request/0/configuration/guardrailId").asText())
+                .as("guardrail started")
+                .isEqualTo("guardrail-2");
+            softly.assertThat(started.at("/plans/0/id").asText()).as("plan of the published definition").isEqualTo("plan-published");
+        });
+    }
+
+    /** The reverse: a Guardrail turned off since the last deployment must not come back on a restart. */
+    @Test
+    public void should_restart_an_api_without_the_internal_flow_it_no_longer_stores() throws Exception {
+        givenTheStoredDefinition(guardrailDefinition(null));
+        givenTheLastPublishedDefinition(guardrailDefinition("guardrail-1"));
+
+        apiStateService.start(executionContext, API_ID, USER_NAME);
+
+        assertThat(objectMapper.readTree(definitionStartedWith()).has("internalFlow")).as("internal flow started").isFalse();
+    }
+
+    private void givenTheStoredDefinition(String definition) throws TechnicalException {
+        when(apiValidationService.canDeploy(executionContext, API_ID)).thenReturn(true);
+        api.setApiLifecycleState(ApiLifecycleState.CREATED);
+        api.setDefinition(definition);
+        when(apiRepository.findById(API_ID)).thenReturn(Optional.of(api));
+        updatedApi.setLifecycleState(LifecycleState.STARTED);
+        when(apiRepository.update(any())).thenReturn(updatedApi);
+    }
+
+    private void givenTheLastPublishedDefinition(String definition) throws JsonProcessingException {
+        givenTheLastPublishedDefinition(definition, null);
+    }
+
+    private void givenTheLastPublishedDefinition(String definition, String deploymentNumber) throws JsonProcessingException {
+        var published = new Api(api);
+        published.setDefinition(definition);
+        final EventEntity event = new EventEntity();
+        event.setType(PUBLISH_API);
+        if (deploymentNumber != null) {
+            event.setProperties(Map.of(Event.EventProperties.DEPLOYMENT_NUMBER.getValue(), deploymentNumber));
+        }
+        event.setPayload(objectMapper.writeValueAsString(published));
+        final EventQuery query = new EventQuery();
+        query.setApi(API_ID);
+        query.setTypes(singleton(PUBLISH_API));
+        query.setEnvironmentIds(Set.of(executionContext.getEnvironmentId()));
+        query.setOrganizationIds(Set.of(executionContext.getOrganizationId()));
+        when(eventService.search(executionContext, query)).thenReturn(singleton(event));
+    }
+
+    private String definitionStartedWith() {
+        var started = ArgumentCaptor.forClass(Api.class);
+        verify(eventService).createApiEvent(
+            eq(executionContext),
+            eq(singleton(GraviteeContext.getCurrentEnvironment())),
+            eq(GraviteeContext.getCurrentOrganization()),
+            eq(EventType.START_API),
+            started.capture(),
+            any()
+        );
+        return started.getValue().getDefinition();
+    }
+
+    private static String guardrailDefinition(String guardrailId) {
+        var internalFlow = guardrailId == null
+            ? ""
+            : """
+            "internalFlow": { "request": [ { "policy": "guardrail-run", "configuration": { "guardrailId": "%s" } } ] },
+            """.formatted(guardrailId);
+        return """
+        { "id": "%s", "definitionVersion": "4.0.0", "type": "proxy", %s "plans": [ { "id": "plan-published" } ] }
+        """.formatted(API_ID, internalFlow);
     }
 
     @Test

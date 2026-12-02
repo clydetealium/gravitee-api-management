@@ -51,11 +51,12 @@ import io.gravitee.repository.management.api.GammaDashboardRepository;
 import io.gravitee.repository.management.api.GammaMetricDefinitionRepository;
 import io.gravitee.repository.management.api.GenericNotificationConfigRepository;
 import io.gravitee.repository.management.api.GroupRepository;
-import io.gravitee.repository.management.api.GuardianRepository;
+import io.gravitee.repository.management.api.GuardrailRepository;
 import io.gravitee.repository.management.api.IdentityProviderActivationRepository;
 import io.gravitee.repository.management.api.IntegrationRepository;
 import io.gravitee.repository.management.api.InvitationRepository;
 import io.gravitee.repository.management.api.KafkaPortRangeRepository;
+import io.gravitee.repository.management.api.LiveSessionRepository;
 import io.gravitee.repository.management.api.MembershipRepository;
 import io.gravitee.repository.management.api.MetadataRepository;
 import io.gravitee.repository.management.api.PageRepository;
@@ -162,7 +163,7 @@ public class DeleteEnvironmentCommandHandler implements CommandHandler<DeleteEnv
     private final GammaMetricDefinitionRepository gammaMetricDefinitionRepository;
     private final GenericNotificationConfigRepository genericNotificationConfigRepository;
     private final GroupRepository groupRepository;
-    private final GuardianRepository guardianRepository;
+    private final GuardrailRepository guardrailRepository;
     private final IdentityProviderActivationRepository identityProviderActivationRepository;
     private final IdentityProviderActivationService identityProviderActivationService;
     private final AsyncJobRepository asyncJobRepository;
@@ -199,6 +200,7 @@ public class DeleteEnvironmentCommandHandler implements CommandHandler<DeleteEnv
     private final SubscriptionFormRepository subscriptionFormRepository;
     private final SecretRepository secretRepository;
     private final CredentialRepository credentialRepository;
+    private final LiveSessionRepository liveSessionRepository;
     private final SubscriptionRepository subscriptionRepository;
     private final ThemeRepository themeRepository;
     private final TicketRepository ticketRepository;
@@ -231,7 +233,7 @@ public class DeleteEnvironmentCommandHandler implements CommandHandler<DeleteEnv
         @Lazy GammaMetricDefinitionRepository gammaMetricDefinitionRepository,
         @Lazy GenericNotificationConfigRepository genericNotificationConfigRepository,
         @Lazy GroupRepository groupRepository,
-        @Lazy GuardianRepository guardianRepository,
+        @Lazy GuardrailRepository guardrailRepository,
         @Lazy IdentityProviderActivationRepository identityProviderActivationRepository,
         @Lazy IntegrationRepository integrationRepository,
         @Lazy InvitationRepository invitationRepository,
@@ -262,6 +264,7 @@ public class DeleteEnvironmentCommandHandler implements CommandHandler<DeleteEnv
         @Lazy ScoringFunctionRepository scoringFunctionRepository,
         @Lazy SecretRepository secretRepository,
         @Lazy CredentialRepository credentialRepository,
+        @Lazy LiveSessionRepository liveSessionRepository,
         @Lazy SharedPolicyGroupRepository sharedPolicyGroupRepository,
         @Lazy SharedPolicyGroupHistoryRepository sharedPolicyGroupHistoryRepository,
         @Lazy SubscriptionFormRepository subscriptionFormRepository,
@@ -309,7 +312,7 @@ public class DeleteEnvironmentCommandHandler implements CommandHandler<DeleteEnv
         this.gammaMetricDefinitionRepository = gammaMetricDefinitionRepository;
         this.genericNotificationConfigRepository = genericNotificationConfigRepository;
         this.groupRepository = groupRepository;
-        this.guardianRepository = guardianRepository;
+        this.guardrailRepository = guardrailRepository;
         this.identityProviderActivationRepository = identityProviderActivationRepository;
         this.identityProviderActivationService = identityProviderActivationService;
         this.asyncJobRepository = asyncJobRepository;
@@ -346,6 +349,7 @@ public class DeleteEnvironmentCommandHandler implements CommandHandler<DeleteEnv
         this.subscriptionFormRepository = subscriptionFormRepository;
         this.secretRepository = secretRepository;
         this.credentialRepository = credentialRepository;
+        this.liveSessionRepository = liveSessionRepository;
         this.subscriptionRepository = subscriptionRepository;
         this.themeRepository = themeRepository;
         this.ticketRepository = ticketRepository;
@@ -429,9 +433,7 @@ public class DeleteEnvironmentCommandHandler implements CommandHandler<DeleteEnv
                     throw new TechnicalManagementException(e);
                 }
             });
-        alertService
-            .findByReference(AlertReferenceType.ENVIRONMENT, environment.getId())
-            .forEach(alert -> alertService.delete(alert.getId(), environment.getId()));
+        alertService.deleteAll(AlertReferenceType.ENVIRONMENT, environment.getId());
 
         apiHeaderRepository.deleteByEnvironmentId(environment.getId());
         accessPointRepository.deleteByReferenceIdAndReferenceType(environment.getId(), AccessPointReferenceType.ENVIRONMENT);
@@ -469,7 +471,7 @@ public class DeleteEnvironmentCommandHandler implements CommandHandler<DeleteEnv
         // Always default for environment
         portalNotificationConfigRepository.deleteByReferenceIdAndReferenceType(environment.getId(), NotificationReferenceType.ENVIRONMENT);
         genericNotificationConfigRepository.deleteByReferenceIdAndReferenceType(environment.getId(), NotificationReferenceType.ENVIRONMENT);
-        guardianRepository.deleteByEnvironmentId(environment.getId());
+        guardrailRepository.deleteByEnvironmentId(environment.getId());
         sharedPolicyGroupRepository.deleteByEnvironmentId(environment.getId());
         sharedPolicyGroupHistoryRepository.deleteByEnvironmentId(environment.getId());
         themeRepository.deleteByReferenceIdAndReferenceType(environment.getId(), ThemeReferenceType.ENVIRONMENT);
@@ -484,6 +486,7 @@ public class DeleteEnvironmentCommandHandler implements CommandHandler<DeleteEnv
         metadataRepository.deleteByReferenceIdAndReferenceType(environment.getId(), MetadataReferenceType.ENVIRONMENT);
         credentialRepository.deleteByEnvironmentId(environment.getId());
         secretRepository.deleteByEnvironmentId(environment.getId());
+        liveSessionRepository.deleteByEnvironmentId(environment.getId());
         environmentService.delete(environment.getId());
         auditRepository.deleteByReferenceIdAndReferenceType(environment.getId(), Audit.AuditReferenceType.ENVIRONMENT);
         clientRegistrationProviderRepository.deleteByEnvironmentId(environment.getId());
@@ -530,7 +533,7 @@ public class DeleteEnvironmentCommandHandler implements CommandHandler<DeleteEnv
         apiRepository
             .deleteByEnvironmentId(executionContext.getEnvironmentId())
             .forEach(apiId -> {
-                alertService.findByReference(AlertReferenceType.API, apiId).forEach(alert -> alertService.delete(alert.getId(), apiId));
+                alertService.deleteAll(AlertReferenceType.API, apiId);
                 searchEngineService.delete(executionContext, ApiEntity.builder().id(apiId).build());
                 deletePages(executionContext, PageReferenceType.API, apiId);
 

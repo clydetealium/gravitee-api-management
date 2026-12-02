@@ -18,6 +18,7 @@ package io.gravitee.apim.core.shared_policy_group.domain_service;
 import io.gravitee.apim.core.DomainService;
 import io.gravitee.apim.core.audit.model.AuditInfo;
 import io.gravitee.apim.core.policy.domain_service.PolicyValidationDomainService;
+import io.gravitee.apim.core.secret.domain_service.SecretReferencePermissionDomainService;
 import io.gravitee.apim.core.shared_policy_group.crud_service.SharedPolicyGroupCrudService;
 import io.gravitee.apim.core.shared_policy_group.exception.SharedPolicyGroupDuplicateCrossIdException;
 import io.gravitee.apim.core.shared_policy_group.model.SharedPolicyGroup;
@@ -37,6 +38,7 @@ public class ValidateUpdateSharedPolicyGroupDomainService implements Validator<V
 
     private final SharedPolicyGroupCrudService sharedPolicyGroupCrudService;
     private final PolicyValidationDomainService policyValidationDomainService;
+    private final SecretReferencePermissionDomainService secretReferencePermissionDomainService;
 
     public record Input(AuditInfo auditInfo, SharedPolicyGroup sharedPolicyGroup) implements Validator.Input {}
 
@@ -46,16 +48,24 @@ public class ValidateUpdateSharedPolicyGroupDomainService implements Validator<V
         var sanitizedBuilder = input.sharedPolicyGroup().toBuilder();
 
         try {
-            validate(input.sharedPolicyGroup, input.auditInfo.environmentId());
+            validate(input.sharedPolicyGroup, input.auditInfo);
         } catch (Exception e) {
-            errors.add(Error.severe(e.getMessage()));
+            errors.add(Error.severe("%s", e.getMessage()));
         }
 
         return Validator.Result.ofBoth(new Input(input.auditInfo(), sanitizedBuilder.build()), errors);
     }
 
-    public void validate(SharedPolicyGroup sharedPolicyGroup, String environmentId) {
-        validateUpdateSharedPolicyGroup(sharedPolicyGroup, environmentId);
+    public void validate(SharedPolicyGroup sharedPolicyGroup, AuditInfo auditInfo) {
+        var stored = sharedPolicyGroupCrudService.getByEnvironmentId(auditInfo.environmentId(), sharedPolicyGroup.getId());
+        secretReferencePermissionDomainService.validate(
+            auditInfo.organizationId(),
+            auditInfo.environmentId(),
+            auditInfo.actor().userId(),
+            stored.getSteps(),
+            sharedPolicyGroup.getSteps()
+        );
+        validateUpdateSharedPolicyGroup(sharedPolicyGroup, auditInfo.environmentId());
     }
 
     private void validateUpdateSharedPolicyGroup(SharedPolicyGroup sharedPolicyGroup, String environmentId) {
@@ -67,6 +77,12 @@ public class ValidateUpdateSharedPolicyGroupDomainService implements Validator<V
             .filter(spg -> !spg.getId().equals(sharedPolicyGroup.getId()))
             .ifPresent(spg -> {
                 throw new SharedPolicyGroupDuplicateCrossIdException(sharedPolicyGroup.getCrossId(), environmentId);
+            });
+
+        sharedPolicyGroup
+            .indexOfEnabledStepWithoutPolicy()
+            .ifPresent(index -> {
+                throw new InvalidDataException("Policy is required for enabled step at index " + index + ".");
             });
 
         // Validate and sanitize policies configuration

@@ -55,6 +55,11 @@ public class InMemoryConfiguration {
     }
 
     @Bean
+    public ApiDefinitionCrudServiceInMemory apiDefinitionCrudService(ApiCrudServiceInMemory apiCrudServiceInMemory) {
+        return new ApiDefinitionCrudServiceInMemory(apiCrudServiceInMemory);
+    }
+
+    @Bean
     public ApiMetadataQueryServiceInMemory apiMetadataQueryService() {
         return new ApiMetadataQueryServiceInMemory();
     }
@@ -178,8 +183,18 @@ public class InMemoryConfiguration {
     }
 
     @Bean
+    public AccessPointCrudServiceInMemory accessPointCrudService(AccessPointQueryServiceInMemory accessPointQueryService) {
+        return new AccessPointCrudServiceInMemory(accessPointQueryService);
+    }
+
+    @Bean
     public InstallationAccessQueryServiceInMemory installationAccessService() {
         return new InstallationAccessQueryServiceInMemory();
+    }
+
+    @Bean
+    public InstallationTypeDomainServiceInMemory installationTypeDomainService() {
+        return new InstallationTypeDomainServiceInMemory();
     }
 
     @Bean
@@ -640,6 +655,11 @@ public class InMemoryConfiguration {
     @Bean
     public ClusterCrudServiceInMemory clusterCrudService() {
         return new ClusterCrudServiceInMemory();
+    }
+
+    @Bean
+    public ClusterSecretResolverInMemory clusterSecretResolver() {
+        return new ClusterSecretResolverInMemory();
     }
 
     @Bean

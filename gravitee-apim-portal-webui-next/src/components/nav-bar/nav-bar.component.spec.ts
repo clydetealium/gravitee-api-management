@@ -17,11 +17,13 @@
 import { BreakpointObserver, Breakpoints } from '@angular/cdk/layout';
 import { HarnessLoader } from '@angular/cdk/testing';
 import { TestbedHarnessEnvironment } from '@angular/cdk/testing/testbed';
+import { APP_BASE_HREF } from '@angular/common';
 import { HttpTestingController } from '@angular/common/http/testing';
 import { ComponentRef, WritableSignal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { MatButtonHarness } from '@angular/material/button/testing';
-import { of } from 'rxjs';
+import { Event, NavigationEnd, Router } from '@angular/router';
+import { of, Subject } from 'rxjs';
 
 import { NavBarComponent } from './nav-bar.component';
 import { PortalPage } from '../../entities/portal/portal-page';
@@ -29,6 +31,7 @@ import { PortalNavigationItem, PortalNavigationLink } from '../../entities/porta
 import { fakeUser } from '../../entities/user/user.fixtures';
 import { ConfigService } from '../../services/config.service';
 import { PortalNavigationItemsService } from '../../services/portal-navigation-items.service';
+import { SignInService } from '../../services/sign-in.service';
 import { AppTestingModule, ConfigServiceStub, TESTING_BASE_URL } from '../../testing/app-testing.module';
 import { DivHarness } from '../../testing/div.harness';
 
@@ -76,6 +79,7 @@ describe('NavBarComponent', () => {
       imports: [NavBarComponent, AppTestingModule],
       providers: [
         { provide: BreakpointObserver, useValue: mockBreakpointObserver },
+        { provide: APP_BASE_HREF, useValue: '/next/' },
         { provide: PortalNavigationItemsService, useValue: portalNavigationItemsServiceMock },
       ],
     }).compileComponents();
@@ -113,6 +117,15 @@ describe('NavBarComponent', () => {
       componentRef.setInput('currentUser', fakeUser());
       logInButton = await harnessLoader.getHarnessOrNull(MatButtonHarness.with({ text: 'Sign in' }));
       expect(logInButton).toBeFalsy();
+    });
+
+    it('should hand the Sign in click to the shared handler instead of opening the login page', async () => {
+      const signIn = jest.spyOn(TestBed.inject(SignInService), 'signIn').mockReturnValue();
+
+      const logInButton = await harnessLoader.getHarness(MatButtonHarness.with({ text: 'Sign in' }));
+      await logInButton.click();
+
+      expect(signIn).toHaveBeenCalledTimes(1);
     });
 
     it('should not show links if user is not connected and login is forced', async () => {
@@ -162,6 +175,64 @@ describe('NavBarComponent', () => {
       const links: NodeList = fixture.debugElement.nativeElement.querySelectorAll('.mobile-menu__link');
       const linkTexts = Array.from(links).map((el: Node) => el.textContent?.trim());
       expect(linkTexts).toEqual(['Homepage', 'Catalog', 'Sign in']);
+    });
+
+    it('should hand the Sign in click to the shared handler and close the menu', async () => {
+      const signIn = jest.spyOn(TestBed.inject(SignInService), 'signIn').mockReturnValue();
+      expectHomePage();
+      fixture.detectChanges();
+
+      const menuButton = await harnessLoader.getHarness(MatButtonHarness.with({ selector: '.mobile-menu__button' }));
+      await menuButton.click();
+      const signInLink: HTMLElement = fixture.debugElement.nativeElement.querySelector('[data-testid="sign-in-button"]');
+      signInLink.click();
+      fixture.detectChanges();
+
+      expect(signIn).toHaveBeenCalledTimes(1);
+      expect(fixture.debugElement.nativeElement.querySelectorAll('.mobile-menu__link')).toHaveLength(0);
+    });
+
+    it('should mark the Sign in link active once the visitor reaches the login page', async () => {
+      expectHomePage();
+      fixture.detectChanges();
+      const menuButton = await harnessLoader.getHarness(MatButtonHarness.with({ selector: '.mobile-menu__button' }));
+      await menuButton.click();
+      const signInLink: HTMLElement = fixture.debugElement.nativeElement.querySelector('[data-testid="sign-in-button"]');
+
+      expect(signInLink.classList).not.toContain('active');
+
+      const url = jest.spyOn(Router.prototype, 'url', 'get').mockReturnValue('/log-in');
+      (TestBed.inject(Router).events as Subject<Event>).next(new NavigationEnd(1, '/log-in', '/log-in'));
+      fixture.detectChanges();
+
+      expect(signInLink.classList).toContain('active');
+      url.mockRestore();
+    });
+
+    it('should resolve the Sign in link against the deployed base href', async () => {
+      expectHomePage();
+      fixture.detectChanges();
+
+      const menuButton = await harnessLoader.getHarness(MatButtonHarness.with({ selector: '.mobile-menu__button' }));
+      await menuButton.click();
+      const signInLink: HTMLAnchorElement = fixture.debugElement.nativeElement.querySelector('[data-testid="sign-in-button"]');
+
+      expect(signInLink.getAttribute('href')).toEqual('/next/log-in');
+    });
+
+    it('should leave a modified click to the browser so Sign in can open in a new tab', async () => {
+      const signIn = jest.spyOn(TestBed.inject(SignInService), 'signIn').mockReturnValue();
+      expectHomePage();
+      fixture.detectChanges();
+
+      const menuButton = await harnessLoader.getHarness(MatButtonHarness.with({ selector: '.mobile-menu__button' }));
+      await menuButton.click();
+      const signInLink: HTMLElement = fixture.debugElement.nativeElement.querySelector('[data-testid="sign-in-button"]');
+      const event = new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true });
+      signInLink.dispatchEvent(event);
+
+      expect(signIn).not.toHaveBeenCalled();
+      expect(event.defaultPrevented).toBe(false);
     });
 
     it('should show logout button if user connected', async () => {

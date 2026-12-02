@@ -29,10 +29,13 @@ import org.springframework.stereotype.Repository;
 @Repository
 public interface AccessPointMongoRepository extends MongoRepository<AccessPointMongo, String>, AccessPointMongoRepositoryCustom {
     @Query(value = "{ 'host': ?0, 'status': ?1 }")
-    AccessPointMongo findByHostAndStatus(String host, AccessPointStatus status);
+    List<AccessPointMongo> findAllByHostAndStatus(String host, AccessPointStatus status);
 
     @Query(value = "{ 'target': ?0, 'status': ?1 }")
     List<AccessPointMongo> findAllByTargetAndStatus(final String target, AccessPointStatus status);
+
+    @Query(value = "{ 'target': ?0, 'host': ?1, 'status': ?2 }")
+    List<AccessPointMongo> findAllByTargetAndHostAndStatus(final String target, final String host, AccessPointStatus status);
 
     @Query(value = "{ 'referenceType': ?0, 'referenceId': ?1 , 'target': ?2, 'status': ?3 }")
     List<AccessPointMongo> findAllByReferenceAndTargetAndStatus(
