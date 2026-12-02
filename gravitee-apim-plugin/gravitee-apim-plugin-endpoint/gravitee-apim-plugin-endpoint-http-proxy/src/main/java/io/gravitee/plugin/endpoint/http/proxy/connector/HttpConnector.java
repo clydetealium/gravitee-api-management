@@ -46,6 +46,7 @@ import io.gravitee.node.api.opentelemetry.http.ObservableHttpClientRequest;
 import io.gravitee.node.api.opentelemetry.http.ObservableHttpClientResponse;
 import io.gravitee.node.vertx.client.http.VertxHttpClientFactory;
 import io.gravitee.plugin.endpoint.http.proxy.client.HttpClientFactory;
+import io.gravitee.plugin.endpoint.http.proxy.client.ResponseEndMarkerWatcher;
 import io.gravitee.plugin.endpoint.http.proxy.client.UriHelper;
 import io.gravitee.plugin.endpoint.http.proxy.configuration.HttpProxyEndpointConnectorConfiguration;
 import io.gravitee.plugin.endpoint.http.proxy.configuration.HttpProxyEndpointConnectorSharedConfiguration;
@@ -193,6 +194,7 @@ public class HttpConnector implements ProxyConnector {
                 .map(this::customizeHttpClientRequest)
                 .flatMap(httpClientRequest -> {
                     observableHttpClientRequest.httpClientRequest(httpClientRequest.getDelegate());
+                    ResponseEndMarkerWatcher.watch(httpClientRequest.connection());
                     return sendEndpointRequestChunks(httpClientRequest, request);
                 })
                 .onErrorResumeNext(throwable ->
@@ -513,10 +515,15 @@ public class HttpConnector implements ProxyConnector {
         final AtomicLong bytesReceived = new AtomicLong();
         final long announcedBodyLength = announcedBodyLength(endpointResponse);
 
+        // A reset of the stream is only ours to swallow when it answers the cancellation below; one the backend
+        // sent mid-body is a truncated response like any other broken stream.
+        final AtomicBoolean downstreamCancelled = new AtomicBoolean();
+
         // A backend failure while streaming the response body (after status/headers were committed) is recorded on
         // the metrics below so the truncated response is observable instead of reported as a success.
-        return endpointResponse
-            .toFlowable()
+        return new CloseRecoveryResponseBody(endpointResponse, announcedBodyLength, () ->
+            ResponseEndMarkerWatcher.lastResponseFullyReceived(endpointResponse.request().connection())
+        )
             .doOnNext(chunk -> {
                 lastUpstreamActivityNs.setPlain(System.nanoTime());
                 bytesReceived.addAndGet(chunk.length());
@@ -527,9 +534,10 @@ public class HttpConnector implements ProxyConnector {
                 copyHeaders(endpointResponse.trailers(), response.trailers())
             )
             .onErrorResumeNext(throwable -> {
-                if (throwable instanceof StreamResetException) {
+                if (downstreamCancelled.get() && throwable instanceof StreamResetException) {
                     // Means that we have manually reset the stream because the downstream request has been cancelled (see doOnCancel).
                     ctx.withLogger(log).debug("Stream reset to the backend [{}]", absoluteUri);
+                    return Flowable.empty();
                 } else {
                     // The response status/headers are already committed to the client, so we cannot change them; record
                     // the backend failure on the metrics so the (otherwise silent) truncated response is observable.
@@ -544,9 +552,14 @@ public class HttpConnector implements ProxyConnector {
                         throwable
                     );
                 }
-                return Flowable.empty();
+                // Ending normally would hand the client a response shorter than its Content-Length with the connection
+                // left open. The error makes the gateway reset the client connection instead.
+                return deliveredEveryAnnouncedByte(bytesReceived.getPlain(), announcedBodyLength)
+                    ? Flowable.empty()
+                    : Flowable.error(throwable);
             })
             .doOnCancel(() -> {
+                downstreamCancelled.set(true);
                 try {
                     ctx.withLogger(log).debug("Downstream request has been cancelled, cancelling upstream request to [{}]", absoluteUri);
 
@@ -614,7 +627,7 @@ public class HttpConnector implements ProxyConnector {
         // The backend delivered every byte it announced before the connection broke, so the caller holds a complete
         // response: only the closure was abrupt, and that costs nothing. Reporting it would raise an error on an
         // exchange that lost no data — the noisiest kind of false positive, since nothing downstream is affected.
-        if (announcedBodyLength >= 0 && bytesReceived >= announcedBodyLength) {
+        if (deliveredEveryAnnouncedByte(bytesReceived, announcedBodyLength)) {
             ctx
                 .withLogger(log)
                 .debug(
@@ -676,6 +689,10 @@ public class HttpConnector implements ProxyConnector {
                 detail,
                 throwable
             );
+    }
+
+    private static boolean deliveredEveryAnnouncedByte(final long bytesReceived, final long announcedBodyLength) {
+        return announcedBodyLength >= 0 && bytesReceived >= announcedBodyLength;
     }
 
     /**

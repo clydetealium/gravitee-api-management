@@ -23,6 +23,7 @@ import io.gravitee.gateway.reactive.api.context.http.HttpBaseExecutionContext;
 import io.gravitee.gateway.reactive.api.message.Message;
 import io.gravitee.gateway.reactive.core.context.AbstractResponse;
 import io.gravitee.gateway.reactive.http.vertx.VertxHttpServerRequest.UnconsumedBody;
+import io.netty.handler.codec.http2.Http2Error;
 import io.reactivex.rxjava3.core.Completable;
 import io.reactivex.rxjava3.core.Flowable;
 import io.vertx.core.buffer.Buffer;
@@ -30,6 +31,7 @@ import io.vertx.core.http.HttpHeaders;
 import io.vertx.core.internal.buffer.BufferInternal;
 import io.vertx.rxjava3.core.http.HttpServerResponse;
 import java.io.IOException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import lombok.CustomLog;
 import org.reactivestreams.Subscription;
@@ -107,6 +109,7 @@ public class VertxHttpServerResponse extends AbstractResponse {
             }
 
             final AtomicReference<Subscription> subscriptionRef = new AtomicReference<>();
+            final AtomicBoolean bodySourceFailed = new AtomicBoolean(false);
 
             if (lazyBufferFlow().hasChunks()) {
                 return nativeResponse
@@ -118,9 +121,18 @@ public class VertxHttpServerResponse extends AbstractResponse {
                             .doOnNext(buffer ->
                                 ctx.metrics().setResponseContentLength(ctx.metrics().getResponseContentLength() + buffer.length())
                             )
+                            // Vert.x ends the response normally before it reports a failing body stream, so a body cut short
+                            // reaches the client as a complete response and its connection stays open waiting for the
+                            // missing bytes. The reset has to come first, while the response is still open.
+                            .doOnError(error -> {
+                                bodySourceFailed.set(true);
+                                resetResponseOnBodyFailure(ctx);
+                            })
                     )
                     .onErrorResumeNext(throwable -> {
-                        if (throwable instanceof IOException && ClientCloseClassifier.isClientConnectionClose(throwable)) {
+                        if (bodySourceFailed.get()) {
+                            ctx.withLogger(log).debug("Client response reset because its body failed: {}", throwable.getMessage());
+                        } else if (throwable instanceof IOException && ClientCloseClassifier.isClientConnectionClose(throwable)) {
                             // The client closed the connection while the response was being streamed. The write
                             // failure surfaces here BEFORE the connection-level handlers run, and completing below
                             // makes the dispatch end normally — so the abort must be recorded on the metrics now with
@@ -179,6 +191,14 @@ public class VertxHttpServerResponse extends AbstractResponse {
             if (headers.contains(HttpHeaders.CONTENT_LENGTH)) {
                 headers.remove(HttpHeaders.TRANSFER_ENCODING);
             }
+        }
+    }
+
+    private void resetResponseOnBodyFailure(final HttpBaseExecutionContext ctx) {
+        if (opened()) {
+            nativeResponse
+                .reset(Http2Error.INTERNAL_ERROR.code())
+                .subscribe(() -> {}, resetError -> ctx.withLogger(log).warn("Can't reset the response after its body failed", resetError));
         }
     }
 
