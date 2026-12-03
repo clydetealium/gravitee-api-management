@@ -167,6 +167,8 @@ public class ApiSubscriptionsResource_GetTest extends AbstractApiSubscriptionsRe
         assertEquals(subscriptionEntity.getApplication(), subscription.getApplication().getId());
         assertNotNull(subscription.getApplication().getName());
         assertNotNull(subscription.getApplication().getDescription());
+        assertEquals("clientId", subscription.getApplication().getClientId());
+        assertEquals("primary-owner-email", subscription.getApplication().getPrimaryOwner().getEmail());
 
         verify(userService, times(1)).findByIds(any(), any());
     }

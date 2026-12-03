@@ -7243,6 +7243,10 @@ components:
                     type: string
                     description: Application's type.
                     example: iOS
+                clientId:
+                    type: string
+                    description: Application's client id, when the application has one. Absent for an application with no client id. The client secret is never returned.
+                    example: my-app
                 primaryOwner:
                     $ref: "#/components/schemas/PrimaryOwner"
                 apiKeyMode:

@@ -16,14 +16,17 @@
 package io.gravitee.rest.api.management.v2.rest.mapper;
 
 import io.gravitee.apim.core.application.model.crd.ApplicationCRDSpec;
+import io.gravitee.repository.management.model.ApplicationType;
 import io.gravitee.rest.api.management.v2.rest.model.ApplicationCRDSettings;
 import io.gravitee.rest.api.management.v2.rest.model.BaseApplication;
 import io.gravitee.rest.api.model.application.ApplicationListItem;
+import io.gravitee.rest.api.model.application.ApplicationSettings;
 import io.gravitee.rest.api.model.clientcertificate.CreateClientCertificate;
 import java.util.Collection;
 import java.util.List;
 import org.mapstruct.Mapper;
 import org.mapstruct.Mapping;
+import org.mapstruct.Named;
 import org.mapstruct.factory.Mappers;
 
 /**
@@ -34,8 +37,32 @@ import org.mapstruct.factory.Mappers;
 public interface ApplicationMapper {
     ApplicationMapper INSTANCE = Mappers.getMapper(ApplicationMapper.class);
 
+    @Mapping(target = "clientId", source = ".", qualifiedByName = "toClientId")
     BaseApplication mapToBaseApplication(ApplicationListItem applicationListItem);
+
     List<BaseApplication> mapToBaseApplicationList(Collection<ApplicationListItem> applications);
+
+    @Named("toClientId")
+    default String toClientId(ApplicationListItem application) {
+        if (application == null || application.getSettings() == null) {
+            return null;
+        }
+        String clientId = clientIdForType(application.getType(), application.getSettings());
+        if (clientId == null || clientId.isBlank()) {
+            return null;
+        }
+        return clientId;
+    }
+
+    private static String clientIdForType(String type, ApplicationSettings settings) {
+        if (ApplicationType.AGENT.name().equals(type)) {
+            return settings.getAgent() == null ? null : settings.getAgent().getClientId();
+        }
+        if (ApplicationType.SIMPLE.name().equals(type)) {
+            return settings.getApp() == null ? null : settings.getApp().getClientId();
+        }
+        return settings.getOauth() == null ? null : settings.getOauth().getClientId();
+    }
 
     @Mapping(target = "picture", source = "pictureUrl")
     @Mapping(target = "disableMembershipNotifications", expression = "java(!spec.isNotifyMembers())")
